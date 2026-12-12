@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly check on the day after the Beauvais Monday sale
+
+[Timer]
+OnCalendar=Tue *-*-* 09:15:00 Europe/Paris
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

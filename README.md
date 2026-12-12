@@ -2,7 +2,7 @@
 
 > Crawls French vehicle auction catalogues, reads the official *Contrôle Technique* (CT) reports, and scores **every** vehicle 0–100 into 🟢 / 🟡 / 🔴 tiers, so buyers see the best deals of the week first.
 
-The roadmap, architecture decisions, sources and known risks are in **[docs/MASTER_PLAN.md](docs/MASTER_PLAN.md)**. This README covers how to run the current code (Phase 1).
+The roadmap, architecture decisions, sources and known risks are in **[docs/MASTER_PLAN.md](docs/MASTER_PLAN.md)**. This README covers how to run the current code (Phase 1). See [the weekly rollout plan](docs/WEEKLY_ROLLOUT.md) for the updated proposal.
 
 ---
 
@@ -11,7 +11,7 @@ The roadmap, architecture decisions, sources and known risks are in **[docs/MAST
 | Step | What happens |
 |---|---|
 | Crawl | Walks one Alcopa sale, page by page, and **reports whether the walk was complete**. Each lot is identified by the product id in its URL, not by its lot number. |
-| Ingest | New cars get their detail page and CT PDF (plus the battery certificate of electric and plug-in hybrid cars). A PDF is downloaded **into memory**, parsed, and VIN/plate-redacted, and is **never written to disk**. The detail page also gives the seller comment, the body-damage list ("Défauts esthétiques", zone and kind only) and the warranty formula. Known cars only get a cheap listing refresh. A relisted car gets one detail-page check, and its CT is downloaded again only if the CT link changed. |
+| Ingest | New cars get their detail page and CT PDF (plus the battery certificate of electric and plug-in hybrid cars). PDFs are downloaded into memory and parsed with VIN and plate redaction. Failed PDFs can be saved unredacted in the local debugging quarantine (50 files maximum, swept on later runs after 7 days). The detail page also gives the seller comment, the body-damage list ("Défauts esthétiques", zone and kind only) and the warranty formula. Known cars only get a cheap listing refresh. A relisted car gets one detail-page check, and its CT is downloaded again only if the CT link changed. |
 | Score | Deterministic rubric with gates, run on every car. The AI review is optional: Anthropic Claude (`claude-haiku-5-5`) by default, OpenAI `gpt-6-luna` selectable. It writes a verdict for every car the site lists, and its output is cached. |
 | Report | Self-contained HTML report: top picks (only cars whose sale is in the next 7 days), then cars grouped by tier, with the facts behind every score and every cap. |
 
@@ -130,28 +130,22 @@ Set `LLM_PROVIDER=openai` and `OPENAI_API_KEY=` in `.env` (the commented block i
 
 ## Online MVP: this week's best cars, on a private site
 
-The site **https://auction-agent-mvp.vercel.app** shows this week's Monday sale at Alcopa Beauvais (passenger cars) under the working public name **Auction France** (pending the owner's approval). It follows redesign v2 « Relevé » ([docs/redesign/v2/BRIEF.md](docs/redesign/v2/BRIEF.md)); the design system and the rules behind each screen are in [docs/DESIGN.md](docs/DESIGN.md).
+The [private Auction France site](https://auction-agent-mvp.vercel.app/) shows the weekly Beauvais passenger-car sale. The 12 December release was deployed from the contents of `web/` with the Vercel CLI. Automatic Git deployments were disabled when checked. See the [audit and rollout plan](docs/WEEKLY_ROLLOUT.md) for what was verified on 12 December 2026. [The previous design notes](docs/DESIGN.md) describe v2.
 
-**The page, top to bottom:**
-- **A carbon band.** It holds:
-  - a general headline (« Les voitures aux enchères, décodées avant la vente. »);
-  - the search and five shortcuts;
-  - the card of the next analysed sale: date, house, room, lots, CT reports read, a waffle with one square per lot coloured by CT result (its legend filters the list), and the analysis status, each gap said once.
-- **A sticky catalogue bar.** It holds the sale, the three sections (« À regarder d'abord », « Autres fiches détaillées », « Les autres lots »), the filters and the sort.
-- **One row per lot.** Each row shows:
-  - the lot tag;
-  - the car, with one signal (an engine at risk, a leased battery, high mileage, non-recoverable VAT, a gap in the lot's own data);
-  - the CT as a 3×3 grid of its nine functions;
-  - the estimated cost and what it starts from;
-  - a score ring.
-- **The lot sheet.** It is a sticky pane from 64rem and a full-screen view on a phone (Back closes it). In order:
-  1. **« Voir l'annonce sur Alcopa ↗ » first**;
-  2. *En bref*;
-  3. *Coût total estimé*, with a **bid simulator**: the buyer's own arithmetic, not a ceiling;
-  4. the labelled CT grid and its defects;
-  5. what else to check.
+The card opens our assessment. The separate **Alcopa ↗** link goes to the exact lot URL supplied by the auction house. When that URL is missing, the report can still point to the sale catalogue. Demo vehicles have no live listing. Make icons in `web/makes/` are served locally. The icons come from [Simple Icons 16.40.0](https://github.com/simple-icons/simple-icons/tree/16.40.0) (CC0), with six further makes (Alfa Romeo, Daihatsu, Jaguar, Lancia, Land Rover and Lexus) from [VehicleSpecs car-brand-logos 1.0.0](https://github.com/vehiclespecs/brand-logos) and a locally drawn Mercedes-Benz mark. The manufacturers retain their trademark rights. The marks identify vehicle makes and imply no endorsement.
 
-  `#lot-751` in the address opens that lot.
+### Preview the new design with fictional cars
+
+From the repository root, after installing the dependencies, run
+
+```bash
+python scripts/demo.py
+python -m auction_agent preview --snapshot data/demo --open
+```
+
+This uses 15 sample lots, displayed with a demo label. It never uses the production snapshot, calls an AI service or crawls a sale. The generated editorial image in `web/route.webp` is separate from all listings. The site has no sample fallback if real data is unavailable.
+
+Search by vehicle or budget. Expand the sale details to filter by CT outcome. Compare the ranked cards, then choose a lot for the full inspection report, official listing when available, and bid simulator. The report opens alongside the catalogue from 75rem and occupies the screen on narrower devices. A direct link such as `#lot-214` opens that lot in the current sale.
 
 **French and English:** `/` and `/en/` are the same page, with the copy in `web/i18n/fr.json` / `en.json`. `web/en/index.html` is generated by `python -m auction_agent.site_i18n`. Rule output is written from the snapshot's codes, never translated.
 
@@ -165,15 +159,17 @@ The site **https://auction-agent-mvp.vercel.app** shows this week's Monday sale 
 
 **Access:** it is protected by Vercel Authentication, so only you (signed in to Vercel) can open it. To show it to a tester, ask for a temporary share link.
 
-**How it updates:**
-1. Your Windows PC runs `python -m auction_agent publish` every **Thursday at 19:17** and **Saturday at 09:43**, through Task Scheduler. If the PC was off, the run starts as soon as it is back on.
+**Weekly Linux pilot** · The [free worker guide](docs/WEEKLY_ROLLOUT.md#3-free-worker-pilot) covers a Tuesday 09:15 Paris timer for the next Monday sale. It stages a rules-only catalogue on disk. It is not enabled by a Git push. Run only one production publisher at a time.
+
+**Existing Windows workflow**
+1. The optional Windows task runs `python -m auction_agent publish` every **Thursday at 19:17** and **Saturday at 09:43**, through Task Scheduler. If the PC was off, the run starts as soon as it is back on.
 2. Each run finds this week's Monday sale on the Beauvais room page, crawls it politely, scores every car and asks the AI for verdicts.
 3. It then uploads a snapshot to the project's private Vercel Blob store, which the site reads.
 4. The database stays on your PC. Only the snapshot leaves it: specs, scores and the points behind them, the price breakdown, the CT reading (defect labels redacted again), the body-damage list (zone and kind only), battery health, AI verdict and a link to each lot. No VIN, plate, seller comment, photo or internal id. (The AI review also sends the vehicle data listed under "What is sent" to the AI provider.) The snapshot is JSON schema 2 (schema 1 plus new fields, so an old page still reads it and the new page still reads a schema-1 snapshot); about 400 KB for a 573-lot sale (with the v2 fields: CT grids, codes, fee model), and the one-line list is dropped above 1.5 MB.
 
 **AI verdicts on every listed car:** the AI writes a verdict for every car the site lists (the top 10, then up to 40 more; about 50 per run), in page order, so the run budget (`LLM_LIMIT`, 80 by default) goes first to what the page shows. While a sale's data is still incomplete (often on Thursday), the provisional top 10 are listed and reviewed too, so the page is never empty. Unchanged cars are not reviewed again; a car whose data changed (a price or CT report that appeared by Saturday) gets one new review. Estimated cost: about $0.008–0.016 per run, $0.07–0.14 a month (see "Model and cost" above). The snapshot's status block shows how many listed cars have a verdict, the tokens used and the cost of the run.
 
-**Why your PC and not the cloud:** on 2026-11-06, Alcopa's firewall refused GitHub's cloud servers at the very first request (HTTP 405 on robots.txt). From the owner's PC on 2026-11-07, robots.txt allowed every path the crawler uses and the full sale was crawled. The crawler stops whenever it is blocked or challenged, and never tries to get around it: no proxies, no CAPTCHA solving, no disguised browser. If your own connection is refused too, stop and treat it as Alcopa saying no.
+**Why the initial setup uses a PC.** on 2026-11-06, Alcopa's firewall refused GitHub's cloud servers at the very first request (HTTP 405 on robots.txt). From the owner's PC on 2026-11-07, robots.txt allowed every path the crawler uses and the full sale was crawled. The crawler stops whenever it is blocked or challenged, and respects access restrictions. A separate three-lot test worked in a cloud workspace on 12 December 2026. A full sale on the intended worker remains unverified. If your own connection is refused too, stop and treat it as Alcopa saying no.
 
 **CT documents come from Amazon S3:** each CT link on Alcopa redirects to a signed download on `s3.eu-west-3.amazonaws.com`, whose root answers robots.txt with a plain `403 AccessDenied`. For a host the auction site redirects to, the crawler reads a plain 4xx robots.txt as "no robots.txt" (RFC 9309 §2.3.1.3). On Alcopa itself a 403/405 robots.txt still stops the run, and a challenge page or a refused download stops it everywhere.
 
@@ -283,6 +279,7 @@ auction_agent/
 └── cli.py             # python -m auction_agent …
 web/                   # the private site on Vercel: catalogue page (index.html, app.js, styles.css),
                        # about.html, favicon.svg, api/snapshot.py (stdlib only)
+scripts/linux/         # optional next-day systemd pilot, local staging by default
 scripts/windows/       # Task Scheduler: run_publish.ps1 and install_task.ps1
 ```
 

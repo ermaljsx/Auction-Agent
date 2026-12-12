@@ -1,0 +1,20 @@
+[Unit]
+Description=Stage the next Beauvais catalogue with rules-only scoring
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=auction
+StateDirectory=auction-beauvais
+StateDirectoryMode=0700
+WorkingDirectory=/opt/auction-agent
+Environment=AUCTION_AGENT_DATA_DIR=/var/lib/auction-beauvais
+EnvironmentFile=/etc/auction-beauvais.env
+ExecStart=/opt/auction-agent/.venv/bin/python -m auction_agent.weekly --first-close ${FIRST_CLOSE}
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+TimeoutStartSec=3h
