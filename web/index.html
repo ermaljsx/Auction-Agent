@@ -20,13 +20,18 @@
 <body>
 <a class="skip" href="#catalogue" data-i18n="skip">Aller aux lots</a>
 <header class="band">
+  <div class="cover">
+    <img class="road" src="/route.webp" width="2172" height="724" alt="" fetchpriority="high">
   <div class="wrap mast">
-    <a class="brand" href="/" aria-label="Auction France, accueil" data-i18n-label="brand.home"><svg class="mark" viewBox="0 0 28 28" width="28" height="28" aria-hidden="true" focusable="false"><rect class="mark-bg" width="28" height="28" rx="5"/><g class="mark-cells"><rect x="6" y="6" width="4.5" height="4.5" rx=".6"/><rect x="11.75" y="6" width="4.5" height="4.5" rx=".6"/><rect x="17.5" y="6" width="4.5" height="4.5" rx=".6"/><rect x="6" y="11.75" width="4.5" height="4.5" rx=".6"/><rect x="17.5" y="11.75" width="4.5" height="4.5" rx=".6"/><rect x="6" y="17.5" width="4.5" height="4.5" rx=".6"/><rect x="11.75" y="17.5" width="4.5" height="4.5" rx=".6"/><rect x="17.5" y="17.5" width="4.5" height="4.5" rx=".6"/></g><rect class="mark-open" x="12.35" y="12.35" width="3.3" height="3.3" rx=".4"/></svg><span class="wordmark">Auction France</span></a>
+    <a class="brand" href="/" aria-label="Auction France, accueil" data-i18n-label="brand.home"><svg class="mark" viewBox="0 0 36 30" width="36" height="30" aria-hidden="true" focusable="false"><path d="M0 27 14 3h6L6 27zm10 0L24 3h5l7 24h-8l-1.1-4H18l3.4-6h3.9L24 12l-8.5 15z"/></svg><span class="wordmark">Auction France</span></a>
     <nav class="mast-nav" aria-label="Principale" data-i18n-label="nav.label">
-      <a class="nav-sales" href="/" aria-current="page" data-i18n="nav.sales">Ventes</a>
+      <a class="nav-sales" href="/" aria-current="page" data-i18n="nav.sales">Accueil</a>
+      <a href="#catbar" data-i18n="nav.picks">Classement</a>
+      <a href="#sale" class="nav-sale" data-i18n="nav.auction">La vente</a>
       <a href="/about.html" data-i18n="nav.method">Méthode</a>
     </nav>
-    <p class="mast-note mono" data-i18n="mast.note">Gratuit · indépendant des maisons de vente</p>
+    <span id="demo" class="demo" data-i18n="demo" hidden>Démo · lots fictifs</span>
+    <p class="mast-note" data-i18n="mast.note">Guide indépendant</p>
     <div class="lang" role="group" aria-label="Langue du site" data-i18n-label="lang.label">
       <a id="lang-fr" href="/" lang="fr" hreflang="fr" aria-label="Français" aria-current="true">FR</a>
       <a id="lang-en" href="/en/" lang="en" hreflang="en" aria-label="English">EN</a>
@@ -35,35 +40,38 @@
   <p id="lang-hint" class="wrap lang-hint" hidden><span lang="en">This site is also in English.</span> <a href="/en/" lang="en" hreflang="en">English version</a> <button type="button" id="lang-hint-x" class="link-btn" lang="en">Dismiss</button></p>
   <div class="wrap hero">
     <section class="hero-main" aria-labelledby="hero-title">
-      <p class="lbl eyebrow" data-i18n="hero.eyebrow">Ventes aux enchères de voitures · France</p>
-      <h1 id="hero-title" class="display"><span data-i18n="hero.t1">Les voitures aux enchères, </span><span class="hl" data-i18n="hero.t2">décodées</span><span data-i18n="hero.t3"> avant la vente.</span></h1>
-      <p class="lede lede-long" data-i18n="hero.lede">Pour chaque lot : ce que dit le contrôle technique, les moteurs à risque connus et le coût réel, frais d’achat compris. Puis l’annonce officielle, en un clic.</p>
-      <p class="lede lede-short" data-i18n="hero.lede_short">Contrôle technique, moteurs à risque et coût réel, frais compris, pour chaque lot.</p>
+      <p class="lbl eyebrow" data-i18n="hero.eyebrow">Guide des ventes en France</p>
+      <h1 id="hero-title" class="display"><span data-i18n="hero.t1">Les enchères auto, </span><span class="hl" data-i18n="hero.t2">décodées.</span></h1>
+      <p class="lede lede-long" data-i18n="hero.lede">Repérez les voitures à voir en priorité grâce au contrôle technique, aux risques moteur et au coût estimé avec frais.</p>
+      <p class="lede lede-short" data-i18n="hero.lede_short">Comparez les lots selon leur état, les risques moteur et le coût estimé avec frais.</p>
       <form id="hero-search" class="hero-search" role="search" aria-label="Chercher un lot" data-i18n-label="hero.search_label">
-        <label class="hs-q"><span class="lbl hs-lbl" data-i18n="hero.q_label">Chercher un lot</span><svg class="ico-search" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="h-q" type="search" autocomplete="off" placeholder="Marque, modèle ou n° de lot" data-i18n-ph="hero.q_ph"></label>
-        <label class="hs-b"><span class="lbl hs-lbl" data-i18n="hero.budget_label">Budget max, coût total</span><input id="h-budget" type="text" inputmode="numeric" autocomplete="off" placeholder="Sans limite" data-i18n-ph="hero.budget_ph"></label>
-        <button class="btn-hi hs-go" type="submit"><span class="t-wide" data-i18n="hero.go">Voir les lots</span><span class="t-narrow" data-i18n="hero.go_short">Voir</span></button>
+        <label class="hs-q"><span class="lbl hs-lbl" data-i18n="hero.q_label">Chercher un lot</span><svg class="ico-search" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="h-q" type="search" autocomplete="off" placeholder="Marque, modèle ou lot" data-i18n-ph="hero.q_ph"></label>
+        <label class="hs-b"><span class="lbl hs-lbl" data-i18n="hero.budget_label">Budget max, coût total</span><input id="h-budget" type="text" inputmode="numeric" autocomplete="off" placeholder="Budget max €" data-i18n-ph="hero.budget_ph"></label>
+        <button class="btn-hi hs-go" type="submit"><span class="t-wide" data-i18n="hero.go">Voir les lots</span><span class="t-narrow" data-i18n="hero.go_short">Voir</span><svg class="ico" width="19" height="19" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
         <p id="h-budget-err" class="hs-err" role="alert" data-i18n="hero.budget_invalid" hidden>Budget en euros, par exemple 8000.</p>
       </form>
-      <div id="toggles" class="toggles" role="group" aria-label="Raccourcis" data-i18n-label="hero.toggles" hidden>
-        <button type="button" class="chip" data-toggle="fav" aria-pressed="false"><svg class="ico-check" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path d="m5 12 5 5 9-10"/></svg><span data-i18n="toggle.fav">CT favorable</span> <span class="fig chip-n" id="t-fav-n"></span></button>
-        <button type="button" class="chip" data-toggle="noengine" aria-pressed="false"><span data-i18n="toggle.noengine">Sans moteur à risque connu</span></button>
-        <button type="button" class="chip" data-toggle="auto" aria-pressed="false"><span data-i18n="toggle.auto">Boîte automatique</span></button>
-        <button type="button" class="chip" data-toggle="km100" aria-pressed="false"><span data-i18n="toggle.km100">Moins de 100 000 km</span></button>
-        <button type="button" class="chip" data-toggle="elec" aria-pressed="false"><span data-i18n="toggle.elec">Hybride ou électrique</span></button>
-      </div>
     </section>
+  </div>
+  </div>
+  <div class="wrap">
     <section id="sale" class="sale-card" aria-labelledby="sale-title">
-      <div class="sc-head"><span class="lbl" data-i18n="sale.next">Prochaine vente analysée</span><span id="countdown" class="chip-hi" hidden></span></div>
+      <div class="sale-strip">
+        <svg class="ico calendar" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4m8-4v4M8 15h1m3 0h1"/></svg>
+        <div class="sc-main">
+        <div class="sc-head"><span class="lbl" data-i18n="sale.next">Prochaine vente</span><span id="countdown" class="chip-hi" hidden></span></div>
       <div class="sc-id">
         <h2 id="sale-title" class="sc-title" data-i18n="state.loading_title">Chargement de l’analyse…</h2>
         <p id="sale-line" class="sc-line"></p>
       </div>
+      </div>
       <dl id="sale-figs" class="sc-figs" hidden>
-        <div><dt class="lbl" data-i18n="sale.lots">Lots</dt><dd class="fig" id="fig-lots"></dd></div>
-        <div><dt class="lbl" data-i18n="sale.read">PV de CT lus</dt><dd class="fig" id="fig-read"></dd></div>
+        <div><dt class="lbl" data-i18n="sale.lots">Lots analysés</dt><dd class="fig" id="fig-lots"></dd></div>
+        <div><dt class="lbl" data-i18n="sale.read">CT lus</dt><dd class="fig" id="fig-read"></dd></div>
         <div><dt class="lbl" data-i18n="sale.fav">CT favorables</dt><dd class="fig fig-ok" id="fig-fav"></dd></div>
       </dl>
+      <button class="analysis-toggle" type="button" aria-controls="sale-analysis" aria-expanded="false" id="sale-button" hidden><span data-i18n="sale.analysis">Détails de la vente</span><svg class="ico" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg></button>
+      </div>
+      <div id="sale-analysis" hidden>
       <p id="waffle-cap" class="sc-cap" data-i18n="sale.waffle_caption" hidden>Résultat du contrôle technique, un carré par lot, dans l’ordre des numéros.</p>
       <div id="waffle" class="waffle" role="img" hidden></div>
       <div id="stack" class="stack" aria-hidden="true" hidden></div>
@@ -72,6 +80,7 @@
       <div id="sc-status" class="sc-status mono"></div>
       <a id="sale-all" class="btn-line" href="#catalogue" hidden></a>
       <ul id="sale-others" class="sc-others" hidden></ul>
+      </div>
     </section>
   </div>
   <div id="coverage" class="wrap coverage" hidden>
@@ -89,9 +98,17 @@
       <nav id="index" class="cb-index" aria-label="Parties du catalogue" data-i18n-label="index.label" hidden><ul id="index-list"></ul></nav>
     </div>
     <form id="filters" class="cb-filters" role="search" aria-label="Filtrer les lots" data-i18n-label="filters.label" hidden>
-      <label class="f-q"><span class="sr" data-i18n="filters.q">Chercher un lot</span><svg class="ico-search" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="f-q" type="search" autocomplete="off" placeholder="Marque, modèle, n° de lot" data-i18n-ph="filters.q_ph"></label>
+      <label class="f-q"><span class="sr" data-i18n="filters.q">Chercher un lot</span><svg class="ico-search" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="f-q" type="search" autocomplete="off" placeholder="Rechercher" data-i18n-ph="filters.q_ph"></label>
       <button type="button" id="f-toggle" class="ctl f-toggle" aria-controls="f-more" aria-expanded="false"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span data-i18n="filters.toggle">Filtres</span> <span id="f-n" class="f-n"></span></button>
       <div id="f-more" class="f-more">
+      <div id="toggles" class="toggles" role="group" aria-label="Raccourcis" data-i18n-label="hero.toggles" hidden>
+        <button type="button" class="chip" data-toggle="fav" aria-pressed="false"><svg class="ico-check" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path d="m5 12 5 5 9-10"/></svg><span data-i18n="toggle.fav">CT favorable</span> <span class="fig chip-n" id="t-fav-n"></span></button>
+        <button type="button" class="chip" data-toggle="noengine" aria-pressed="false"><span data-i18n="toggle.noengine">Sans moteur à risque connu</span></button>
+        <button type="button" class="chip" data-toggle="auto" aria-pressed="false"><span data-i18n="toggle.auto">Boîte automatique</span></button>
+        <button type="button" class="chip" data-toggle="km100" aria-pressed="false"><span data-i18n="toggle.km100">Moins de 100 000 km</span></button>
+        <button type="button" class="chip" data-toggle="elec" aria-pressed="false"><span data-i18n="toggle.elec">Hybride ou électrique</span></button>
+      </div>
+
         <label class="f-sel"><span class="sr" data-i18n="filters.budget">Budget max (coût total estimé)</span><select id="f-budget"><option value="" data-i18n="filters.budget_any">Budget</option></select></label>
         <label class="f-sel"><span class="sr" data-i18n="filters.fuel">Énergie</span><select id="f-fuel"><option value="" data-i18n="filters.fuel_any">Énergie</option><option value="elec" data-i18n="toggle.elec">Hybride ou électrique</option></select></label>
         <label class="f-sel"><span class="sr" data-i18n="filters.gearbox">Boîte</span><select id="f-gearbox"><option value="" data-i18n="filters.gearbox_any">Boîte</option></select></label>
@@ -110,8 +127,8 @@
   <main id="catalogue" class="list" tabindex="-1" aria-busy="true">
     <div id="state" class="state" hidden></div>
     <section id="sec-top" class="section" aria-labelledby="h-top">
-      <div class="sec-head"><h2 id="h-top" tabindex="-1" data-i18n="sec.top">À regarder d’abord</h2> <span id="n-top" class="fig sec-n"></span></div>
-      <p id="note-top" class="sec-note"></p>
+      <div class="sec-head"><h2 id="h-top" tabindex="-1" data-i18n="sec.top">La sélection de la semaine</h2> <span id="n-top" class="fig sec-n"></span></div>
+      <div class="pick-caption"><p id="note-top" class="sec-note"></p><span id="last-published"></span></div>
       <div class="thead lbl" aria-hidden="true"><span data-i18n="col.lot">Lot</span><span data-i18n="col.car">Véhicule</span><span class="c-ct" data-i18n="col.ct">Contrôle technique</span><span class="c-cost" data-i18n="col.cost">Coût total estimé</span><span class="c-sc" data-i18n="col.score">Note</span></div>
       <ul id="top-list" class="lots">
         <li class="skel" aria-hidden="true"><span class="skel-tag"></span><span class="skel-bar"></span></li>

@@ -57,6 +57,14 @@ def test_page_and_assets_are_served_with_the_site_headers(preview):
     assert _get(f"{base}/styles.css")[1]["Content-Type"] == "text/css; charset=utf-8"
 
 
+def test_editorial_photo_is_a_local_webp(preview):
+    base, _ = preview
+    status, headers, image = _get(f"{base}/route.webp")
+    assert status == 200 and headers["Content-Type"] == "image/webp"
+    assert image[:4] == b"RIFF" and image[8:12] == b"WEBP"
+    assert len(image) < 200_000
+
+
 def test_snapshot_codes_match_the_vercel_function(preview):
     base, folder = preview
     status, headers, body = _get(f"{base}/api/snapshot?t=123")

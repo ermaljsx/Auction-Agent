@@ -1,4 +1,4 @@
-// Renders /api/snapshot as the sale's catalogue (redesign v2 « Relevé »): a sale card with one
+// Renders /api/snapshot as the sale's catalogue: a collapsible analysis with one
 // square per lot, rows with the CT in a 3×3 grid and a score ring, a sheet per lot with the
 // listing link first, the estimated cost and a bid simulator. French and English: all copy
 // comes from /i18n/<lang>.json. Every value from the snapshot (including AI text) is inserted
@@ -289,6 +289,27 @@ function displayCase(text) {
 
 function titleOf(car) {
   return car.title_display || displayCase(car.title) || t("car.untitled");
+}
+
+// Only trusted, self-hosted marks. Never build an asset URL from raw listing text.
+const MAKES = new Set([
+  "alfaromeo", "astonmartin", "audi", "bentley", "bmw", "chevrolet", "chrysler", "citroen", "dacia",
+  "daihatsu", "dsautomobiles", "ferrari", "fiat", "ford", "honda", "hyundai", "infiniti", "jaguar",
+  "jeep", "kia", "lancia", "landrover", "lexus", "maserati",
+  "mazda", "mercedes", "mg", "mini", "mitsubishi", "nissan", "opel", "peugeot", "polestar",
+  "porsche", "renault", "seat", "skoda", "smart", "subaru", "suzuki", "tesla", "toyota",
+  "vauxhall", "volkswagen", "volvo",
+]);
+
+function makeSlug(car) {
+  const name = fold(car.brand || car.title || car.title_display).trim();
+  if (/^alfa[ -]romeo\b/.test(name)) return "alfaromeo";
+  if (/^land[ -]rover\b/.test(name)) return "landrover";
+  if (/^aston[ -]martin\b/.test(name)) return "astonmartin";
+  if (/^ds(?:[3-9])?\b/.test(name)) return "dsautomobiles";
+  const first = name.split(/[\s-]+/, 1)[0];
+  if (first === "vw") return "volkswagen";
+  return MAKES.has(first) ? first : null;
 }
 
 function subtitleOf(car) {
@@ -653,7 +674,7 @@ function safeUrl(url) {
   try {
     const u = new URL(url);
     const host = u.hostname.toLowerCase();
-    return u.protocol === "https:" && (host === "alcopa-auction.fr" || host.endsWith(".alcopa-auction.fr")) ? u.href : null;
+    return u.protocol === "https:" && !u.username && !u.password && !u.port && (host === "alcopa-auction.fr" || host.endsWith(".alcopa-auction.fr")) ? u.href : null;
   } catch (err) {
     return null;
   }
@@ -1115,7 +1136,6 @@ const ui = {
   carry: null,
   section: "sec-top",
   spy: null,
-  autoOpened: false,
 };
 
 function readFilters() {
@@ -1154,7 +1174,7 @@ const TOGGLES = {
 
 function renderLangLinks() {
   // A lot the reader opened follows the switch; the one the pane shows by default does not.
-  const hash = ui.openRef && !ui.autoOpened ? `#lot-${ui.openRef}` : "";
+  const hash = ui.openRef ? `#lot-${ui.openRef}` : "";
   if ($("lang-fr")) $("lang-fr").setAttribute("href", `/${hash}`);
   if ($("lang-en")) $("lang-en").setAttribute("href", `/en/${hash}`);
 }
@@ -1167,7 +1187,11 @@ function renderSaleCard(s) {
   label.textContent = t(state === "over" ? "sale.last" : "sale.next");
   label.hidden = !sale;  // no sale: the title alone says so
   $("sale-title").textContent = saleTitle(sale);
-  $("sale-line").textContent = saleLine(sale, ui.phone ? total : null);
+  $("sale-line").textContent = [houseOf(sale), roomOf(sale)].filter(Boolean).join(" · ");
+  $("last-published").textContent = publishedText(s.generated_at) || "";
+  $("sale-button").hidden = !sale;
+  $("demo").hidden = s.demo !== true;
+  $("h-top").textContent = t(state === "over" ? "sec.past" : "sec.top");
   const cd = countdownText(sale);
   $("countdown").textContent = capitalise(cd);
   $("countdown").hidden = !cd;
@@ -1276,7 +1300,7 @@ function renderCoverage(s) {
     seen.add(label);
     list.appendChild(h("span", { cls: "cov-item" }, [h("i", { cls: "cov-dot", attrs: { "aria-hidden": "true" } }), label]));
   });
-  $("coverage").hidden = !seen.size;
+  $("coverage").hidden = seen.size < 2;
 }
 
 function renderToggles() {
@@ -1411,6 +1435,7 @@ function updateToggleCount() {
   const n = activeCount();
   $("f-n").textContent = n ? num(n) : "";
   $("f-reset").hidden = !filtersActive(readFilters());
+  $("count").classList.toggle("sr", $("f-reset").hidden);
 }
 
 function setMore(open) {
@@ -1428,10 +1453,67 @@ function measureBar() {
 
 const LIMITS = { top: { phone: 4, wide: Infinity }, cards: { phone: 4, wide: 4 }, rest: { phone: 4, wide: 4 } };
 
+function makeLogo(car) {
+  const slug = makeSlug(car);
+  if (!slug) return null;
+  const img = h("img", { cls: "make-logo", on: { error: () => img.remove() } });
+  img.alt = ""; // The adjacent vehicle name already identifies the make.
+  img.width = img.height = 32;
+  img.loading = "lazy";
+  if (["alfaromeo", "landrover", "daihatsu", "jaguar", "lancia", "lexus"].includes(slug)) img.classList.add("brand-color");
+  const ext = slug === "lexus" || slug === "lancia" ? "png" : "svg";
+  img.src = `/makes/${slug}.${ext}`;
+  return img;
+}
+
+// The report and the original auction listing are separate keyboard targets.
+function lotItem(car, btn, compact = false) {
+  const target = listingTarget(car, ui.sale);
+  const li = h("li", { cls: compact ? "lot lot-compact" : "lot", attrs: { "data-ref": car.ref } }, [btn]);
+  if (target.kind === "lot") {
+    const link = extLink(target.url, target.house, "lot-link");
+    const action = t("sheet.listing", { house: target.house });
+    link.setAttribute("aria-label", `${action} · ${titleOf(car)} · ${t("a11y.lot")}${car.lot ?? "–"} · ${t("a11y.new_tab")}`);
+    li.appendChild(link);
+  }
+  return li;
+}
+
+// Keep the evidence for the shortlist visible before opening a full report.
+function pickRow(car) {
+  const ct = ctSummary(car);
+  const assessment = ct.state === "none" ? ct.word : t(`ct.${ct.state}`);
+  const btn = h("button", { cls: "row pick", attrs: { type: "button", "aria-controls": "sheet", "data-ref": car.ref },
+    on: { click: () => toggleLot(car.ref) } }, [
+    h("span", { cls: "pick-id lbl" }, [makeLogo(car), t("a11y.lot") + (car.lot == null ? "–" : String(car.lot))]),
+    scoreNode(car, 48), sr(scoreA11y(car)),
+    h("span", { cls: "r-car" }, [
+      h("span", { cls: "r-title", text: titleOf(car) }),
+      subtitleOf(car) ? h("span", { cls: "r-sub", text: subtitleOf(car) }) : null,
+    ]),
+    h("span", { cls: "r-specs", text: specsLine(car) }),
+    h("span", { cls: "evidence" }, [
+      h("span", { cls: `ct-badge ct-${ct.state}` }, [
+        icon(ct.state === "fav" ? "check" : ct.state === "none" ? "q" : "warn"), assessment,
+      ]),
+      ct.detail ? h("span", { text: ct.detail }) : null,
+    ]),
+    signalNode(rowSignal(car, ui.snapshot)),
+    h("span", { cls: "pick-bottom" }, [
+      h("span", { cls: "r-cost" }, [
+        h("span", { cls: "estimate", text: t("col.estimate") }),
+        h("span", { cls: "fig cost", text: eur(car.effective_price) || t("gap.price") }),
+      ]),
+      h("span", { cls: "open-report" }, [t("col.view"), icon("arrow")]),
+    ]),
+  ]);
+  return lotItem(car, btn);
+}
+
 function rowFor(car) {
   let li = ui.rows.get(car.ref);
   if (!li) {
-    li = car.section === "rest" ? compactRow(car) : lotRow(car);
+    li = car.section === "top" ? pickRow(car) : car.section === "rest" ? compactRow(car) : lotRow(car);
     ui.rows.set(car.ref, li);
   }
   return li;
@@ -1458,7 +1540,7 @@ function lotRow(car) {
     on: { click: () => toggleLot(car.ref) } }, [
     tagNode(car, "md", true),
     h("span", { cls: "r-car" }, [
-      h("span", { cls: "r-title", text: titleOf(car) }),
+      h("span", { cls: "r-title" }, [makeLogo(car), titleOf(car)]),
       subtitleOf(car) ? h("span", { cls: "r-sub", text: subtitleOf(car) }) : null,
       h("span", { cls: "r-specs", text: specsLine(car) }),
       signalNode(sig),
@@ -1468,7 +1550,7 @@ function lotRow(car) {
     scoreNode(car, 48),
     sr(`, ${scoreA11y(car)}`),
   ]);
-  return h("li", { cls: "lot", attrs: { "data-ref": car.ref } }, [btn]);
+  return lotItem(car, btn);
 }
 
 function compactRow(car) {
@@ -1478,14 +1560,14 @@ function compactRow(car) {
   const btn = h("button", { cls: "row crow", attrs: { type: "button", "aria-controls": "sheet", "data-ref": car.ref },
     on: { click: () => toggleLot(car.ref) } }, [
     tagNode(car, "sm", true),
-    h("span", { cls: "r-car" }, [h("span", { cls: "r-title", text: line }),
+    h("span", { cls: "r-car" }, [h("span", { cls: "r-title" }, [makeLogo(car), line]),
       why ? h("span", { cls: "r-why", text: why, attrs: { lang: whyInfo.fr && why ? "fr" : null } }) : null]),
     ctCellNode(car),
     costNode(car, true),
     scoreNode(car, 36),
     sr(`, ${scoreA11y(car)}`),
   ]);
-  return h("li", { cls: "lot lot-compact", attrs: { "data-ref": car.ref } }, [btn]);
+  return lotItem(car, btn, true);
 }
 
 function sectionCars(key) {
@@ -1642,7 +1724,7 @@ function sheetHead(car) {
         on: { click: () => closeSheet({ restoreFocus: true }) } }, [icon("x")]),
     ]),
     h("div", { cls: "sh-names" }, [
-      h("h2", { cls: "sh-title", text: titleOf(car), attrs: { id: "sheet-title", tabindex: "-1" } }),
+      h("h2", { cls: "sh-title", attrs: { id: "sheet-title", tabindex: "-1" } }, [makeLogo(car), titleOf(car)]),
       subtitleOf(car) ? h("p", { cls: "sh-sub", text: subtitleOf(car) }) : null,
     ]),
   ]);
@@ -1682,6 +1764,10 @@ function gateBanners(car) {
 function sheetActions(car) {
   const target = listingTarget(car, ui.sale);
   const box = h("div", { cls: "sh-actions" });
+  if (ui.snapshot.demo === true) {
+    box.appendChild(h("p", { cls: "callout", text: t("sheet.demo") }));
+    return box;
+  }
   if (target.kind === "lot") {
     box.appendChild(extLink(target.url, t("sheet.listing", { house: target.house || t("sale.house_generic") }), "btn-primary listing"));
     box.appendChild(h("p", { cls: "sh-hint" }, [h("span", { text: t("sheet.listing_hint") }), copyLinkButton("btn-ghost btn-sm copy-link", false)]));
@@ -2133,6 +2219,12 @@ function openLot(ref, opts) {
   renderLangLinks();
   if (ui.desktop) {
     $("sheet-pane").scrollTop = 0;
+    if (!swap && !o.reveal && li && li.isConnected) {
+      // The list changes width when a report opens. Keep the chosen lot on screen.
+      const pane = $("sheet-pane").getBoundingClientRect();
+      if (pane.top > $("catbar").offsetHeight + 48) $("catalogue").scrollIntoView({ block: "start" });
+      li.scrollIntoView({ block: "nearest" });
+    }
     if (o.reveal) {
       $("catbar").scrollIntoView({ block: "start", behavior: "auto" });
       if (li && li.isConnected) li.scrollIntoView({ block: "nearest", behavior: "auto" });
@@ -2175,7 +2267,6 @@ function finishClose(ref, opts) {
 }
 
 function toggleLot(ref) {
-  ui.autoOpened = false;
   if (ui.openRef === ref && ui.desktop) closeSheet({ restoreFocus: true });
   else openLot(ref, { focus: ui.desktop, push: !ui.desktop });
 }
@@ -2189,7 +2280,6 @@ function onHashChange() {
     if (ui.openRef && !location.hash && !ui.desktop) finishClose(ui.openRef, { restoreFocus: true });
     return;
   }
-  ui.autoOpened = false;
   const car = ui.model.byRef.get(ref);
   if (!car) {
     showAbsent(ref);
@@ -2247,7 +2337,7 @@ function onKeydown(e) {
       return;
     }
     // Esc closes the sheet from the sheet, a row or the page itself; in a search field or a
-    // filter it belongs to that control (the desktop pane is open by default).
+    // filter it belongs to that control (preserve the current report).
     const at = document.activeElement;
     const inSheet = ui.sheet && ui.sheet.contains(at);
     const onRow = at && at.classList && at.classList.contains("row");
@@ -2323,6 +2413,10 @@ function parseBudget(text) {
 
 function onHeroSubmit(event) {
   event.preventDefault();
+  if (!ui.model || !ui.model.all.length) {
+    $("catalogue").focus();
+    return;
+  }
   const budget = parseBudget($("h-budget").value);
   if (Number.isNaN(budget)) {  // not a number: say so, change nothing
     $("h-budget").setAttribute("aria-invalid", "true");
@@ -2453,17 +2547,12 @@ function feeText(sale) {
 }
 
 function applyHash() {
-  if (parseHash(location.hash)) {
-    onHashChange();
-  } else if (ui.desktop && ui.model) {
-    const first = sortCars(ui.model.all.filter((c) => c.section === "top"), readFilters().sort)[0]
-      || sortCars(ui.model.all.filter((c) => c.section === "cards"), readFilters().sort)[0];
-    if (first) {
-      openLot(first.ref, { focus: false, hash: false });
-      ui.autoOpened = true;  // shown by default, not chosen: it does not follow to a phone's full screen
-      renderLangLinks();
-    }
-  }
+  if (parseHash(location.hash)) onHashChange();
+}
+
+function showAnalysis(open) {
+  $("sale-analysis").hidden = !open;
+  $("sale-button").setAttribute("aria-expanded", String(open));
 }
 
 async function loadDict(code) {
@@ -2522,8 +2611,15 @@ async function load(opts) {
   applyHash();
 }
 
+function sizeSearchLabels() {
+  const narrow = window.matchMedia("(max-width: 63.99rem)").matches;
+  $("h-budget").setAttribute("placeholder", t(narrow ? "hero.budget_ph_short" : "hero.budget_ph"));
+  $("h-q").setAttribute("placeholder", t(narrow ? "hero.q_short" : "hero.q_ph"));
+}
+
 async function boot() {
   ui.sheet = h("section", { cls: "sheet", attrs: { id: "sheet", "aria-labelledby": "sheet-title", tabindex: "-1" } });
+  const budgetWidth = window.matchMedia("(max-width: 63.99rem)");
   const desktop = window.matchMedia(DESKTOP_MQ);
   const phone = window.matchMedia(PHONE_MQ);
   ui.desktop = desktop.matches;
@@ -2543,6 +2639,13 @@ async function boot() {
   });
   $("f-toggle").addEventListener("click", () => setMore(!$("f-more").classList.contains("is-open")));
   $("hero-search").addEventListener("submit", onHeroSubmit);
+  const dismissFilters = (event) => {
+    if ($("f-more").classList.contains("is-open") && !form.contains(event.target)) setMore(false);
+  };
+  document.addEventListener("pointerdown", dismissFilters);
+  document.addEventListener("focusin", dismissFilters);
+  $("sale-button").addEventListener("click", () => showAnalysis($("sale-analysis").hidden));
+  document.querySelector(".nav-sale").addEventListener("click", () => showAnalysis(true));
   document.querySelectorAll("[data-toggle]").forEach((btn) => btn.addEventListener("click", onToggle));
   ["top", "cards", "rest"].forEach((key) => $(`more-${key}`).addEventListener("click", () => {
     ui.expanded[key] = !ui.expanded[key];
@@ -2556,7 +2659,7 @@ async function boot() {
     const was = ui.desktop;
     ui.desktop = desktop.matches;
     ui.phone = phone.matches;
-    $("h-budget").setAttribute("placeholder", t(ui.phone ? "hero.budget_ph_short" : "hero.budget_ph"));
+    sizeSearchLabels();
     if (!ui.model) return;
     const focused = document.activeElement;  // the redraw below would drop a focused legend button or row
     renderSaleCard(ui.snapshot);
@@ -2566,26 +2669,16 @@ async function boot() {
       const again = $("legend").querySelector(`[data-ct="${focused.getAttribute("data-ct")}"]`);
       if (again) again.focus({ preventScroll: true });
     }
-    if (ui.openRef) {
-      // The sheet is drawn again for its new place (pane or full-screen view). A lot the page
-      // opened by itself in the pane is closed rather than turned into a full-screen view.
-      if (was !== ui.desktop) {
-        const ref = ui.openRef;
-        if (!ui.desktop && ui.autoOpened) {
-          finishClose(ref, { restoreFocus: false });
-        } else {
-          ui.openRef = null;
-          placeSheet();
-          openLot(ref, { hash: false });
-        }
-      }
-    } else if (ui.desktop) {
-      applyHash();
+    if (ui.openRef && was !== ui.desktop) {
+      const ref = ui.openRef;
+      ui.openRef = null;
+      placeSheet();
+      openLot(ref, { hash: false });
     }
   };
   // Older Safari (≤ 13) has addListener only.
-  [desktop, phone].forEach((mq) => (mq.addEventListener ? mq.addEventListener("change", onMedia) : mq.addListener(onMedia)));
-  $("h-budget").setAttribute("placeholder", t(ui.phone ? "hero.budget_ph_short" : "hero.budget_ph"));
+  [desktop, phone, budgetWidth].forEach((mq) => (mq.addEventListener ? mq.addEventListener("change", onMedia) : mq.addListener(onMedia)));
+  sizeSearchLabels();
   if (typeof ResizeObserver === "function") new ResizeObserver(measureBar).observe($("catbar"));
   ui.carry = readCarry();
   langHint();
@@ -2597,7 +2690,7 @@ if (typeof module !== "undefined" && module.exports) {  // for tests (Node)
   module.exports = { setStrings, t, tn, MISSING, saleStateNow, daysUntil, countdownText, fold, parseHash, prepare,
     filterCars, sortCars, priceRows, priceBasis, basisLine, errorFor, specsLine, safeUrl, displayCase, ctState,
     ctSummary, gridOf, ringBand, ringGeom, waffleOf, bidCost, bidMax, per100, simDefaults, simulate, feeModelOf,
-    sourceName, listingTarget, salesOf, featuredSale, saleLine, saleShort, saleTitle, provisionalParts, aiState,
+    makeSlug, sourceName, listingTarget, salesOf, featuredSale, saleLine, saleShort, saleTitle, provisionalParts, aiState,
     dataGap, rowSignal, whyText, reasonText, gateText, briefOf, defectLabel, functionCounts, joinChecks, eur, kmText };
 }
 

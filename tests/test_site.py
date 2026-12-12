@@ -92,16 +92,30 @@ def test_local_links_and_anchors_resolve():
 
 def test_the_hero_says_what_the_site_does():
     """A general headline for the platform (BRIEF v2 §5.1): it names no sale, house or room."""
-    for page, words in (("index.html", "Les voitures aux enchères, décodées avant la vente."),
-                        ("en/index.html", "Auction cars, decoded before the sale.")):
+    for page, words in (("index.html", "Les enchères auto, décodées."),
+                        ("en/index.html", "Car auctions, decoded.")):
         html = _read(page)
         h1 = re.search(r"<h1\b[^>]*>(.*?)</h1>", html, re.S).group(1)
         text = re.sub(r"<[^>]+>", "", h1)
         assert text == words, page
         assert not re.search(r"Alcopa|Beauvais|lundi|Monday|novembre|November", text)
-        assert '<span class="hl"' in h1  # the one decorative use of yellow
+        assert '<span class="hl"' in h1  # an accent on the second line
         hero = re.search(r'<section class="hero-main".*?</section>', html, re.S).group(0)
         assert 'id="hero-search"' in hero and 'role="search"' in hero  # search sits in the hero
+
+
+def test_demo_is_separate_from_private_snapshots_and_has_no_listing_links():
+    from datetime import datetime, timezone
+    from scripts.demo import snapshot
+
+    data = snapshot(datetime(2026, 12, 12, tzinfo=timezone.utc))
+    assert data["demo"] is True and data["sale"]["date"] == "2026-12-14"
+    cars = data["top"] + data["cards"] + data["compact"]
+    assert len({car["lot"] for car in cars}) == len(cars) == sum(data["counts"].values())
+    assert all(not car.get("url") for car in cars) and not data["sale"].get("url")
+    for page in CATALOGUES:
+        assert 'id="demo" class="demo" data-i18n="demo" hidden' in _read(page)
+        assert 'aria-controls="sale-analysis" aria-expanded="false"' in _read(page)
 
 
 def test_no_page_promises_an_all_in_price():
@@ -186,7 +200,7 @@ def test_every_key_the_page_uses_exists():
         need |= set(re.findall(r'data-i18n(?:-ph|-label|-content)?="([\w.]+)"', _read(page)))
     assert not sorted(k for k in need if k not in fr)
     # Keys built from data: every value the code can form exists.
-    for prefix, values in (("legend.", ("fav", "major", "crit", "none")), ("ct.word_", ("fav", "major", "crit", "unread", "none", "young")),
+    for prefix, values in (("ct.", ("fav", "major", "crit")), ("legend.", ("fav", "major", "crit", "none")), ("ct.word_", ("fav", "major", "crit", "unread", "none", "young")),
                            ("tier.", ("green", "yellow", "red")), ("tier_long.", ("green", "yellow", "red")),
                            ("fn.", tuple(str(i) for i in range(9))), ("ai.", ("off", "error", "missing")),
                            ("cost.at_", ("start", "shown", "bid")), ("cost.label_", ("start", "shown", "bid")),
@@ -253,6 +267,22 @@ def test_app_js_rules():
     assert '"smooth"' not in app
     # The page never hard-codes the fees: they come from the snapshot's fee model (BRIEF v2 §B3, §6).
     assert "0.144" not in app and "14,4" not in app and "14.4" not in app
+
+
+def test_vehicle_marks_are_local_and_listings_are_siblings_of_report_buttons():
+    app = _read("app.js")
+    names = re.search(r"const MAKES = new Set\(\[(.*?)\]\);", app, re.S).group(1)
+    slugs = set(re.findall(r'"([a-z]+)"', names))
+    png = {"lancia", "lexus"}
+    assert png == {f.stem for f in (WEB / "makes").glob("*.png")}
+    assert slugs - png == {f.stem for f in (WEB / "makes").glob("*.svg")}
+    for slug in slugs - png:
+        svg = _read(f"makes/{slug}.svg")
+        assert "<svg " in svg and "<path " in svg
+        assert not re.search(r"<(script|foreignObject|image)|href=|onload=|url\((?!#[a-zA-Z0-9_]+\))", svg, re.I)
+    assert 'img.src = `/makes/${slug}.${ext}`' in app
+    assert 'if (target.kind === "lot")' in app and 'li.appendChild(link)' in app
+    assert app.count("return lotItem(car, btn") == 3
 
 
 def test_the_sheet_opens_with_the_listing_before_any_analysis():
@@ -539,8 +569,10 @@ out.defect = [m.defectLabel("RÉGLAGE (FEUX DE BROUILLARD AVANT) : Mauvaise orie
 out.fnCounts = m.functionCounts({defects: [{code: "1.1.1", severity: "major"}, {code: "1.2.1", severity: "minor"}, {code: "12.1", severity: "major"}]})[1];
 out.err = [m.errorFor("storage_error").retry, m.errorFor("no_snapshot").retry, m.errorFor(undefined, 401).reload,
            m.errorFor("teapot", 418).title, m.errorFor(null, 504).retry];
+out.make = ["CITROËN C3", "Škoda Fabia", "Mercedes-Benz CLA", "VW POLO", "DS3", "DS 7", "DSX", "Unknown", "../audi"].map(title => m.makeSlug({title}));
 out.safeUrl = [m.safeUrl("https://www.alcopa-auction.fr/x"), m.safeUrl("https://evil.example/alcopa-auction.fr"),
-               m.safeUrl("javascript:alert(1)"), m.safeUrl("https://alcopa-auction.fr.evil.example/")];
+               m.safeUrl("javascript:alert(1)"), m.safeUrl("https://alcopa-auction.fr.evil.example/"),
+               m.safeUrl("https://bad@alcopa-auction.fr/x"), m.safeUrl("https://alcopa-auction.fr:8080/x")];
 const ALC = "https://www.alcopa-auction.fr";
 out.target = [m.listingTarget({url: `${ALC}/voiture-occasion/x`}, sale), m.listingTarget({url: null}, sale),
               m.listingTarget({url: "https://evil.example/"}, {url: "javascript:alert(1)"})].map((x) => [x.kind, x.house]);
@@ -574,7 +606,7 @@ NB = " "
 
 def check_page_helpers(out):
     """The expectations of the page's helpers (shared by the Node run and the browser run)."""
-    assert out["countdown"] == ["dans 2 jours", "demain", "aujourd’hui", "en cours", "terminée"]
+    assert out["countdown"] == [f"dans 2{NB}jours", "demain", "aujourd’hui", "en cours", "terminée"]
     assert out["hash"] == ["751", None, None, None]
     assert out["budget"] == {"shown": "751,502", "hidden": 1}  # the car without a price is counted, not shown
     assert out["elec"] == "810,990" and out["lot"] == "751" and out["words"] == "502"
@@ -626,7 +658,8 @@ def check_page_helpers(out):
         {"text": "Frein", "where": None}]
     assert out["fnCounts"] == {"minor": 1, "major": 1, "critical": 0}  # function 12 has no cell
     assert out["err"] == [True, False, True, "Analyse indisponible (code 418)", True]
-    assert out["safeUrl"] == ["https://www.alcopa-auction.fr/x", None, None, None]
+    assert out["make"] == ["citroen", "skoda", "mercedes", "volkswagen", "dsautomobiles", "dsautomobiles", None, None, None]
+    assert out["safeUrl"] == ["https://www.alcopa-auction.fr/x", None, None, None, None, None]
     assert out["target"] == [["lot", "Alcopa"], ["sale", "Alcopa"], ["none", None]]
     assert out["prov"] == [{"short": "Classement provisoire", "reason": "prix pas encore comparés"}, None]
     assert out["ai"] == ["off", "full", "partial", "error"]
