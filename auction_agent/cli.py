@@ -129,6 +129,31 @@ def _redact_urls(lines: list[str]) -> list[str]:
     return list(dict.fromkeys(re.sub(r"https?://\S+", "<url>", line) for line in lines))
 
 
+def score_snapshot(conn, settings, sale_id, crawl, *, use_llm, llm_limit, now, today, say) -> dict:
+    """Shared scoring and snapshot formatting. The caller chooses when and where to publish."""
+    from .scoring.service import rescore_all
+    from .snapshot import build_snapshot
+
+    # Every car the site lists for this sale gets an AI verdict (scoring.service.plan_reviews).
+    result = rescore_all(conn, settings, use_llm=use_llm, llm_limit=llm_limit, log=say,
+                         now=now, today=today, sale_id=sale_id)
+    llm = {
+        "enabled": use_llm and settings.llm_enabled,
+        "provider": settings.llm_provider,
+        "model": settings.llm_model,
+        "reasoning_effort": settings.llm_reasoning_effort,
+        "triggered": result["llm_triggered"],
+        "calls": result["llm_calls"],
+        "cached": result["llm_cached"],
+        "tokens_in": result.get("llm_tokens_in", 0),
+        "tokens_out": result.get("llm_tokens_out", 0),
+        "cost_usd": result.get("llm_cost_usd"),
+        "error": result.get("llm_error"),
+        "notes": _redact_urls(result.get("notes", [])),
+    }
+    return build_snapshot(conn, settings, sale_id=sale_id, crawl=crawl, llm=llm, now=now)
+
+
 def cmd_publish(args: argparse.Namespace, settings: Settings, now: Optional[datetime] = None) -> int:
     """This week's run: find the sale, crawl it, score it, upload the snapshot for the site.
 
@@ -139,8 +164,7 @@ def cmd_publish(args: argparse.Namespace, settings: Settings, now: Optional[date
     """
     from .blobstore import SNAPSHOT_PATH, LocalStore, StoreError, VercelBlobStore
     from .http_client import BlockedError, RateLimitedError, RobotsDisallowedError
-    from .scoring.service import rescore_all
-    from .snapshot import build_snapshot, encode
+    from .snapshot import encode
 
     try:
         store = LocalStore(Path(args.out)) if args.out else VercelBlobStore()
@@ -186,24 +210,9 @@ def cmd_publish(args: argparse.Namespace, settings: Settings, now: Optional[date
         if sale_id is None:  # blocked or no crawl: show the latest sale we know, as it was
             row = conn.execute("SELECT id FROM sales ORDER BY starts_at DESC, id DESC LIMIT 1").fetchone()
             sale_id = row["id"] if row else None
-        # Every car the site lists for this sale gets an AI verdict (scoring.service.plan_reviews).
-        result = rescore_all(conn, settings, use_llm=use_llm, llm_limit=args.llm_limit, log=say,
-                             now=clock(), today=today, sale_id=sale_id)
-        llm = {
-            "enabled": use_llm and settings.llm_enabled,
-            "provider": settings.llm_provider,
-            "model": settings.llm_model,
-            "reasoning_effort": settings.llm_reasoning_effort,
-            "triggered": result["llm_triggered"],
-            "calls": result["llm_calls"],
-            "cached": result["llm_cached"],
-            "tokens_in": result.get("llm_tokens_in", 0),
-            "tokens_out": result.get("llm_tokens_out", 0),
-            "cost_usd": result.get("llm_cost_usd"),
-            "error": result.get("llm_error"),
-            "notes": _redact_urls(result.get("notes", [])),
-        }
-        snapshot = build_snapshot(conn, settings, sale_id=sale_id, crawl=crawl, llm=llm, now=clock())
+        snapshot = score_snapshot(conn, settings, sale_id, crawl, use_llm=use_llm, llm_limit=args.llm_limit,
+                                  now=clock(), today=today, say=say)
+    llm = snapshot["llm"]
     data = encode(snapshot)
     try:
         store.put(SNAPSHOT_PATH, data, "application/json; charset=utf-8")

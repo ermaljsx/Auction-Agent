@@ -405,12 +405,15 @@ def test_site_files_are_safe():
     assert (PROJECT_ROOT / "web" / "robots.txt").read_text(encoding="utf-8").strip().endswith("Disallow: /")
 
 
-def test_windows_task_runs_thursday_evening_and_saturday_and_catches_up():
+def test_windows_task_checks_on_login_and_repeats_indefinitely():
     task = (PROJECT_ROOT / "scripts" / "windows" / "install_task.ps1").read_text(encoding="utf-8")
-    assert "-DaysOfWeek Thursday -At \"19:17\"" in task and "-DaysOfWeek Saturday -At \"09:43\"" in task
-    assert "-StartWhenAvailable" in task and "-MultipleInstances IgnoreNew" in task
+    assert "-AtLogOn" in task and "-RepetitionInterval (New-TimeSpan -Minutes 15)" in task
+    assert "-RepetitionDuration" not in task and "-StartWhenAvailable" in task
+    assert "-MultipleInstances IgnoreNew" in task and "-RunOnlyIfNetworkAvailable" in task
+    assert "-WakeToRun" not in task and "--check-config" in task
     runner = (PROJECT_ROOT / "scripts" / "windows" / "run_publish.ps1").read_text(encoding="utf-8")
-    assert "auction_agent publish" in runner and "-Encoding utf8" in runner
+    assert "auction_agent.scheduler" in runner and "-Encoding utf8" in runner
+    assert "--publish" in runner and "--claude" in runner and "auction_agent publish" not in runner
 
 
 # ------------------------------------------------------------------ review findings (Fable 5.1)

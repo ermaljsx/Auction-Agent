@@ -689,7 +689,8 @@ class AlcopaAdapter(AuctionAdapter):
     def room_from_url(url: str) -> Optional[str]:
         return room_from_url(url)
 
-    def resolve_next_sale(self, room: str, today: Optional[date] = None) -> tuple[Optional[SaleRef], dict[str, Any]]:
+    def resolve_next_sale(self, room: str, today: Optional[date] = None, *,
+                          weekday: int = 0) -> tuple[Optional[SaleRef], dict[str, Any]]:
         """This week's sale for a room: the room page first, the sales calendar if needed.
 
         Returns (sale or None, diagnostics). Costs one or two polite requests; a block
@@ -717,7 +718,7 @@ class AlcopaAdapter(AuctionAdapter):
                 known = candidates.get(link["external_id"])
                 if known is None or (known["sale_date"] is None and link["sale_date"]):
                     candidates[link["external_id"]] = link
-            choice = pick_weekly_sale(list(candidates.values()), today)
+            choice = pick_weekly_sale(list(candidates.values()), today, weekday=weekday)
             if choice:
                 break
         diag["candidates"] = sorted(

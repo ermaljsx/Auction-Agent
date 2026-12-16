@@ -30,7 +30,7 @@ from . import db
 from .adapters.base import AuctionAdapter, LotDetail, LotStub, ParseError
 from .config import Settings, utc_iso, utc_now
 from .documents import fetch_document, sweep_quarantine
-from .http_client import BlockedError, FetchError, RateLimitedError, RobotsDisallowedError
+from .http_client import BlockedError, FetchError, RateLimitedError, RobotsDisallowedError, TransportError
 from .privacy import check_identity_key_ready, identity_hmac, redact
 
 DOWNLOADED_TYPES = ("ct", "battery")
@@ -50,6 +50,7 @@ class CrawlOptions:
     limit: Optional[int] = None
     download_docs: bool = True
     force_unlock: bool = False
+    stop_on_disconnect: bool = False
 
 
 @dataclass
@@ -192,6 +193,9 @@ def _crawl(conn, settings, adapter, options, key, report, counts, now_fn, log) -
                                   set_failed=row["ingest_state"] != "complete")
             raise
         except (FetchError, ParseError, ValueError, OSError) as exc:
+            if options.stop_on_disconnect and isinstance(exc, TransportError):
+                # Lost Wi-Fi is not evidence that every remaining vehicle has bad data.
+                raise
             counts["failed"] += 1
             report.failures.append({"external_id": stub.external_id, "error": str(exc)[:300]})
             with db.write_tx(conn):

@@ -1,5 +1,7 @@
 # Auction France · Weekly rollout
 
+**Current Windows option** · The [one-time laptop setup](WINDOWS_SCHEDULER.md) covers automatic catch-up and private Vercel publication. Use a single publisher. The earlier infrastructure review below records the previous options.
+
 **Recommendation for 12 December 2026**
 
 The redesign is deployed on the existing private Vercel Hobby project. Test the Python worker on a no-upgrade Oracle Always Free account if a suitable instance is available and the source permits the network. Start with rules only. Verify two Monday cycles with the PC off before adding Claude or a second city. No cloud worker or timer has been activated.

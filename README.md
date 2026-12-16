@@ -161,62 +161,25 @@ Search by vehicle or budget. Expand the sale details to filter by CT outcome. Co
 
 **Weekly Linux pilot** · The [free worker guide](docs/WEEKLY_ROLLOUT.md#3-free-worker-pilot) covers a Tuesday 09:15 Paris timer for the next Monday sale. It stages a rules-only catalogue on disk. It is not enabled by a Git push. Run only one production publisher at a time.
 
-**Existing Windows workflow**
-1. The optional Windows task runs `python -m auction_agent publish` every **Thursday at 19:17** and **Saturday at 09:43**, through Task Scheduler. If the PC was off, the run starts as soon as it is back on.
-2. Each run finds this week's Monday sale on the Beauvais room page, crawls it politely, scores every car and asks the AI for verdicts.
-3. It then uploads a snapshot to the project's private Vercel Blob store, which the site reads.
-4. The database stays on your PC. Only the snapshot leaves it: specs, scores and the points behind them, the price breakdown, the CT reading (defect labels redacted again), the body-damage list (zone and kind only), battery health, AI verdict and a link to each lot. No VIN, plate, seller comment, photo or internal id. (The AI review also sends the vehicle data listed under "What is sent" to the AI provider.) The snapshot is JSON schema 2 (schema 1 plus new fields, so an old page still reads it and the new page still reads a schema-1 snapshot); about 400 KB for a 573-lot sale (with the v2 fields: CT grids, codes, fee model), and the one-line list is dropped above 1.5 MB.
+**Windows 10 or 11 laptop** · Follow the [one-time setup and troubleshooting guide](docs/WINDOWS_SCHEDULER.md). Windows checks the local schedule at sign-in and every 15 minutes. Beauvais is due on Tuesday at 09:15 Paris time for the next Monday sale. Missed runs catch up until Sunday night. Completed sales are skipped. The schedule supports one weekly passenger-car sale per Alcopa room. The website currently shows Beauvais.
 
-**AI verdicts on every listed car:** the AI writes a verdict for every car the site lists (the top 10, then up to 40 more; about 50 per run), in page order, so the run budget (`LLM_LIMIT`, 80 by default) goes first to what the page shows. While a sale's data is still incomplete (often on Thursday), the provisional top 10 are listed and reviewed too, so the page is never empty. Unchanged cars are not reviewed again; a car whose data changed (a price or CT report that appeared by Saturday) gets one new review. Estimated cost: about $0.008–0.016 per run, $0.07–0.14 a month (see "Model and cost" above). The snapshot's status block shows how many listed cars have a verdict, the tokens used and the cost of the run.
+The worker scores the catalogue locally, optionally adds Claude verdicts and validates the redacted JSON before sending it to the private Vercel Blob store. The site reads the new file on refresh. The SQLite database, raw documents, logs and keys stay on your machine. No GitHub push or Vercel redeploy is needed for weekly data. A failed upload retries from the saved file. The optional Claude review still sends the inputs described above to Anthropic.
 
 **Why the initial setup uses a PC.** on 2026-11-06, Alcopa's firewall refused GitHub's cloud servers at the very first request (HTTP 405 on robots.txt). From the owner's PC on 2026-11-07, robots.txt allowed every path the crawler uses and the full sale was crawled. The crawler stops whenever it is blocked or challenged, and respects access restrictions. A separate three-lot test worked in a cloud workspace on 12 December 2026. A full sale on the intended worker remains unverified. If your own connection is refused too, stop and treat it as Alcopa saying no.
 
 **CT documents come from Amazon S3:** each CT link on Alcopa redirects to a signed download on `s3.eu-west-3.amazonaws.com`, whose root answers robots.txt with a plain `403 AccessDenied`. For a host the auction site redirects to, the crawler reads a plain 4xx robots.txt as "no robots.txt" (RFC 9309 §2.3.1.3). On Alcopa itself a 403/405 robots.txt still stops the run, and a challenge page or a refused download stops it everywhere.
 
 ### One-time setup on Windows
-Every command below uses the project's virtual environment directly (`venv\Scripts\python.exe`), so it works in cmd and PowerShell without activating anything. A bare `python` may be another Python on your PC (for example Anaconda 3.9, too old for this project).
 
-1. **Update the code:** run `git pull`, then `venv\Scripts\python.exe -m pip install -r requirements.txt`.
-2. **Check access from your connection** (2–4 polite requests):
-   ```bat
-   venv\Scripts\python.exe -m auction_agent recon
-   ```
-   - It prints the robots.txt verdicts and `chosen: <sale id> on <date>`.
-   - If it prints `blocked or challenged`, stop here.
-   - If it prints `chosen: none` (the room page layout differs from what the code expects), send me the output, or pass the sale link yourself with `--url /salle-de-vente-encheres/beauvais/<id>`.
-3. **Fill in `.env`:**
-   - `ANTHROPIC_API_KEY` (see "Optional: AI review" above);
-   - `BLOB_READ_WRITE_TOKEN`, from Vercel → Storage → `auction-agent-state` (it starts with `vercel_blob_rw_`).
-4. **Local test, nothing uploaded** (needs only `ANTHROPIC_API_KEY`):
-   ```bat
-   venv\Scripts\python.exe -m auction_agent publish --out data\snapshot-local
-   venv\Scripts\python.exe -m auction_agent preview --open
-   ```
-   - The first command crawls this week's sale, scores it, runs the AI review and writes the snapshot to `data\snapshot-local\` instead of uploading it. Cars already in the database only get a quick refresh, so a second run is much faster than the first.
-   - The second serves the site at `http://127.0.0.1:8765/` with that snapshot: the same page, filters and status block as online. Only this computer can open it; press Ctrl+C to stop it. In Claude Code, `.claude/launch.json` starts the same preview as "site-preview".
-   - After an upload (next step), `venv\Scripts\python.exe -m auction_agent preview --blob --open` shows the snapshot stored in Vercel Blob, read through the site's own function.
-5. **First upload, by hand:**
-   ```bat
-   venv\Scripts\python.exe -m auction_agent publish
-   ```
-   A first full sale takes about 15–90 minutes (polite pace); later runs of the same week only refresh known cars.
+Use the [Windows guide](docs/WINDOWS_SCHEDULER.md) to select the correct branch and configure the local `.env`. To enable live publishing with local scoring, run this once from the project directory.
 
-   | Exit code | Meaning |
-   |---|---|
-   | 0 | ok |
-   | 2 | blocked, failed or upload refused |
-   | 3 | no Monday sale found this week |
-   | 4 | the sale is live but nothing could be put forward, or the AI review did not run |
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\install_task.ps1 -Publish
+```
 
-   To see the snapshot without uploading it, use step 4.
-6. **Schedule it:**
-   ```bat
-   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\install_task.ps1
-   ```
-   - Test it with `Start-ScheduledTask -TaskName "Auction Agent weekly crawl"`.
-   - Each run writes a log to `data\logs\`.
-   - The task runs while you are logged in, at the PC's local time, so keep Windows on Paris time.
-7. **Open the site.** A red banner appears if the data is more than 8 days old (for example, if the PC stayed off), or if the last collection was refused.
+Add `-Claude` to use your configured Anthropic credits. Omit `-Publish` for local staging only. Check status with `python -m auction_agent.scheduler --status` using the project's virtual environment. For signed-out operation, change the task's General tab once as described in the guide.
+
+The manual `python -m auction_agent publish` command is separate and can upload a diagnostic or partial result. To preview locally without a production upload, run `python -m auction_agent publish --no-llm --out data\snapshot-local`, then `python -m auction_agent preview --open`.
 
 ## Configuration (environment variables)
 

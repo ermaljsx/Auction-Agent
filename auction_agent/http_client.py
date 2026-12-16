@@ -36,6 +36,10 @@ class FetchError(RuntimeError):
     """Network failure or unexpected HTTP status for one URL."""
 
 
+class TransportError(FetchError):
+    """The connection failed before a complete response arrived."""
+
+
 class BlockedError(FetchError):
     """The site answered with a block or challenge (WAF, captcha, 403/405)."""
 
@@ -249,7 +253,7 @@ class PoliteClient:
                     encoding=_charset(headers_l.get("content-type", ""), content),
                 )
         except requests.RequestException as exc:
-            raise FetchError(f"{url}: {exc.__class__.__name__}: {exc}") from exc
+            raise TransportError(f"{url}: {exc.__class__.__name__}: {exc}") from exc
         finally:
             state.last_request = self.clock()
 

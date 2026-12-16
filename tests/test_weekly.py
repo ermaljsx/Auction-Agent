@@ -1,41 +1,14 @@
 """Offline next-day scheduling, scoring and upload checks."""
 import json
-from datetime import date, datetime, timedelta, timezone
+from datetime import timedelta
 
 import pytest
 
-from auction_agent import cli, db, weekly
-from auction_agent.blobstore import LocalStore, SNAPSHOT_PATH, StoreError
-from tests.fakes import FakeHttp
-from tests.test_mvp import site_routes
-from tests.test_scoring import FAV
+from auction_agent import weekly
+from auction_agent.blobstore import SNAPSHOT_PATH, StoreError
+from tests.weekly_support import CLOSE, NEXT, TUESDAY, pilot
 
 pytest.importorskip("fcntl")
-CLOSE = date(2026, 10, 12)
-TUESDAY = datetime(2026, 10, 13, 7, 15, tzinfo=timezone.utc)
-NEXT = CLOSE + timedelta(days=7)
-
-
-@pytest.fixture
-def pilot(monkeypatch, settings, tmp_path):
-    settings = settings.replace(min_request_interval=2, anthropic_api_key="test-key")
-    http = FakeHttp(site_routes())
-    monkeypatch.setattr(cli, "PoliteClient", lambda _: http)
-    monkeypatch.setattr(cli, "utc_now", lambda: TUESDAY)
-    monkeypatch.setattr("auction_agent.scoring.service.make_client", lambda _: pytest.fail("AI call"))
-    store = LocalStore(tmp_path / "fake-blob")
-    monkeypatch.setattr(weekly, "VercelBlobStore", lambda: store)
-    real_crawl = cli.run_crawl
-
-    def crawl(*args, **kwargs):
-        report = real_crawl(*args, **kwargs)
-        # Give the three fixture vehicles a favourable inspection to make a shortlist possible.
-        with db.open_db(settings.db_path) as conn:
-            conn.execute("UPDATE documents SET parsed_json=? WHERE doc_type='ct'", (json.dumps(FAV),))
-        return report
-
-    monkeypatch.setattr(cli, "run_crawl", crawl)
-    return settings, http, store
 
 
 def test_tuesday_stages_then_promotes_exactly_once(pilot):

@@ -18,7 +18,8 @@ from .snapshot import MAX_SNAPSHOT_BYTES, SCHEMA_VERSION
 ROOM = "/salle-de-vente-encheres/beauvais"
 
 
-def validate(data: bytes, next_sale: date, today: date) -> str:
+def validate(data: bytes, next_sale: date, today: date, *, room: str = "beauvais",
+             earliest: date | None = None, allow_ai: bool = False) -> str:
     """Fail closed even when the ordinary publish command reports exit code zero."""
     if len(data) > MAX_SNAPSHOT_BYTES:
         raise ValueError("Oversized catalogue")
@@ -27,12 +28,12 @@ def validate(data: bytes, next_sale: date, today: date) -> str:
     sale_id = str(sale.get("external_id") or "")
     generated = parse_utc_iso(snap.get("generated_at"))
     if (snap.get("schema") != SCHEMA_VERSION or snap.get("demo") or not generated
-            or generated.astimezone(PARIS).date() != today or next_sale <= today
+            or not (earliest or today) <= generated.astimezone(PARIS).date() <= today < next_sale
             or sale.get("date") != next_sale.isoformat() or sale.get("state") != "upcoming"
-            or sale.get("house") != "alcopa" or sale.get("room") != "Beauvais"
+            or sale.get("house") != "alcopa" or sale.get("room") != room.replace("-", " ").title()
             or sale.get("category") != "VP" or not sale_id.isdecimal()
             or not is_alcopa_url(sale.get("url") or "")
-            or urlsplit(sale["url"]).path.rstrip("/") != f"{ROOM}/{sale_id}"):
+            or urlsplit(sale["url"]).path.rstrip("/") != f"/salle-de-vente-encheres/{room}/{sale_id}"):
         raise ValueError("Unexpected sale, date or source")
     crawl = snap["crawl"]
     counts = crawl.get("counts") or {}
@@ -40,7 +41,7 @@ def validate(data: bytes, next_sale: date, today: date) -> str:
     cars = snap["top"] + snap["cards"] + snap["compact"]
     if (crawl.get("status") != "ok" or crawl.get("failed") != 0 or counts.get("failed") != 0
             or not snap["top"] or len(cars) != expected or counts.get("lots_seen") != expected
-            or snap["counts"].get("compact_dropped") or snap["llm"].get("calls") != 0):
+            or snap["counts"].get("compact_dropped") or (not allow_ai and snap["llm"].get("calls") != 0)):
         raise ValueError("Incomplete catalogue or unexpected AI usage")
     links = set()
     lots = set()
