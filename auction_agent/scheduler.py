@@ -14,7 +14,8 @@ from pathlib import Path
 from . import cli, db
 from .adapters._parsing import PARIS
 from .blobstore import SNAPSHOT_PATH, LocalStore, StoreError, VercelBlobStore
-from .config import PROJECT_DIR, Settings, load_env_file, parse_utc_iso, utc_iso, utc_now
+from .config import (LLM_PROVIDERS, PROJECT_DIR, EnvFileReport, Settings, load_env_file,
+                     parse_utc_iso, utc_iso, utc_now)
 from .http_client import BlockedError, FetchError, RateLimitedError, RobotsDisallowedError
 from .snapshot import encode
 from .weekly import validate
@@ -219,6 +220,41 @@ class ConfigurationError(ValueError):
     """Only fixed, non-sensitive messages are shown to the installer."""
 
 
+def _show_config_sources(report: EnvFileReport, *, publish: bool, claude: bool):
+    """Explain precedence without printing arbitrary values, paths or mistyped key names."""
+    if report.path != PROJECT_DIR / ".env":
+        print("AUCTION_AGENT_ENV_FILE selects a different settings file.")
+    if not report.path.is_file():
+        print("Settings file missing. Save .env in the project folder.")
+    if report.path.with_name(report.path.name + ".txt").is_file():
+        print("Found a file with an extra .txt extension. Check .env versus .env.txt in Explorer.")
+    if any("Could not read" in w for w in report.warnings):
+        print("Cannot read the settings file. Check permissions and save as UTF-8.")
+    if any("line " in w for w in report.warnings):
+        print("Check for repeated or malformed lines. Use one NAME=value line per setting.")
+    names = ["ANTHROPIC_API_KEY", "LLM_PROVIDER", "LLM_LIMIT"] if claude else []
+    if publish:
+        names.append("BLOB_READ_WRITE_TOKEN")
+    for name in names:
+        if name in report.loaded:
+            source = "settings file"
+        elif os.environ.get(name):
+            source = "system or shell environment (takes precedence over the file)"
+        else:
+            source = "default" if name in ("LLM_PROVIDER", "LLM_LIMIT") else "missing or empty"
+        print(f"{name} - {source}")
+    if claude:
+        # Invalid provider names and non-integers otherwise fail before run() can explain them.
+        provider = os.environ.get("LLM_PROVIDER", "").strip().lower()
+        if provider and provider not in LLM_PROVIDERS:
+            raise ConfigurationError("Set LLM_PROVIDER=anthropic for Claude.")
+        try:
+            if os.environ.get("LLM_LIMIT"):
+                int(os.environ["LLM_LIMIT"])
+        except ValueError as exc:
+            raise ConfigurationError("LLM_LIMIT must be a positive whole number. Try LLM_LIMIT=20.") from exc
+
+
 def run(settings, *, publish=False, claude=False, status_only=False, check_config=False, clock=utc_now):
     specs = schedules(settings.data_dir)
     root = settings.data_dir / "scheduler"
@@ -231,14 +267,26 @@ def run(settings, *, publish=False, claude=False, status_only=False, check_confi
         return 0
     if not settings.respect_robots or not settings.min_request_interval >= 2:
         raise ConfigurationError("Scheduled checks require robots rules and at least two seconds between requests")
-    if claude and (settings.llm_provider != "anthropic" or not settings.llm_enabled or settings.llm_limit <= 0):
-        raise ConfigurationError("Claude needs LLM_PROVIDER=anthropic, ANTHROPIC_API_KEY and a positive LLM_LIMIT")
+    issues = []
+    if claude:
+        if settings.llm_provider != "anthropic":
+            issues.append("Set LLM_PROVIDER=anthropic for Claude.")
+        if not settings.anthropic_api_key:
+            issues.append("ANTHROPIC_API_KEY is missing or empty. Put the key after = on an uncommented line.")
+        if not settings.llm_model:
+            issues.append("Remove the empty LLM_MODEL override to use the default model.")
+        if settings.llm_limit <= 0:
+            issues.append("LLM_LIMIT must be positive. Try LLM_LIMIT=20.")
+    if check_config and publish:
+        try:
+            VercelBlobStore()
+        except StoreError:
+            issues.append("BLOB_READ_WRITE_TOKEN is missing or has an invalid format.")
+    if issues:
+        raise ConfigurationError("\n".join(issues))
     if check_config:
-        if publish:
-            try:
-                VercelBlobStore()
-            except StoreError as exc:
-                raise ConfigurationError("Check BLOB_READ_WRITE_TOKEN in the project's .env file") from exc
+        if claude:
+            print(f"Claude review limit per scoring pass - {settings.llm_limit} vehicles")
         print("Local configuration OK. No connection or credentials tested.")
         return run(settings, status_only=True, clock=clock)
     with _exclusive(root) as owned:
@@ -268,7 +316,9 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        load_env_file()
+        report = load_env_file()
+        if args.check_config:
+            _show_config_sources(report, publish=args.publish, claude=args.claude)
         settings = Settings.from_env()
         return run(settings, publish=args.publish, claude=args.claude, status_only=args.status,
                    check_config=args.check_config)

@@ -217,3 +217,57 @@ def test_disconnect_mid_sale_resumes_remaining_cars_and_excludes_withdrawal(pilo
     assert state(settings)["lots"] == 2
     with db.open_db(settings.db_path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM listings").fetchone()[0] == 3
+
+
+def _check_from_file(tmp_path, monkeypatch, capsys, content, filename=".env"):
+    (tmp_path / filename).write_text(content, encoding="utf-8")
+    monkeypatch.setenv("AUCTION_AGENT_ENV_FILE", str(tmp_path / ".env"))
+    monkeypatch.setenv("AUCTION_AGENT_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr("sys.argv", ["scheduler", "--check-config", "--publish", "--claude"])
+    monkeypatch.setattr(cli, "PoliteClient", lambda _: pytest.fail("unexpected crawl"))
+    code = scheduler.main()
+    out, err = capsys.readouterr()
+    assert "private-value" not in out + err
+    assert not (tmp_path / "data").exists()
+    return code, out + err
+
+
+def test_preflight_separates_missing_key_from_provider_and_limit(tmp_path, monkeypatch, capsys):
+    code, output = _check_from_file(tmp_path, monkeypatch, capsys,
+        "# ANTHROPIC_API_KEY=private-value\nBLOB_READ_WRITE_TOKEN=vercel_blob_rw_private-value\n")
+    assert code == 2 and "ANTHROPIC_API_KEY is missing" in output
+    assert "Set LLM_PROVIDER" not in output and "LLM_LIMIT must" not in output
+
+
+def test_preflight_explains_hidden_txt_extension_and_missing_secrets(tmp_path, monkeypatch, capsys):
+    code, output = _check_from_file(tmp_path, monkeypatch, capsys,
+        "ANTHROPIC_API_KEY=private-value\n", filename=".env.txt")
+    assert code == 2 and ".env.txt" in output
+    assert "ANTHROPIC_API_KEY is missing" in output and "BLOB_READ_WRITE_TOKEN is missing" in output
+
+
+def test_preflight_identifies_inherited_overrides(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv("LLM_LIMIT", "0")
+    code, output = _check_from_file(tmp_path, monkeypatch, capsys,
+        "LLM_PROVIDER=anthropic\nLLM_LIMIT=20\nANTHROPIC_API_KEY=private-value\n"
+        "BLOB_READ_WRITE_TOKEN=vercel_blob_rw_private-value\n")
+    assert code == 2
+    for name in ("LLM_PROVIDER", "LLM_LIMIT"):
+        assert f"{name} - system or shell environment" in output
+    assert "Set LLM_PROVIDER=anthropic" in output and "LLM_LIMIT must be positive" in output
+    assert "ANTHROPIC_API_KEY is missing" not in output
+
+
+@pytest.mark.parametrize("name", ["LLM_LIMIT", "LLM_PROVIDER"])
+def test_preflight_never_echoes_a_key_pasted_against_the_wrong_name(tmp_path, monkeypatch, capsys, name):
+    code, output = _check_from_file(tmp_path, monkeypatch, capsys, f"{name}=private-value\n")
+    assert code == 2 and name in output and "Scheduler stopped" not in output
+
+
+def test_preflight_recognises_local_config_without_accessing_services(tmp_path, monkeypatch, capsys):
+    code, output = _check_from_file(tmp_path, monkeypatch, capsys,
+        "ANTHROPIC_API_KEY=private-value\nLLM_PROVIDER=anthropic\nLLM_LIMIT=20\n"
+        "BLOB_READ_WRITE_TOKEN=vercel_blob_rw_private-value\n")
+    assert code == 0 and "Local configuration OK" in output and "20 vehicles" in output
+    assert "ANTHROPIC_API_KEY - settings file" in output

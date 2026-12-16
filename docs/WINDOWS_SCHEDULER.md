@@ -54,6 +54,17 @@ The execution policy applies only to that PowerShell process. The installer uses
 
 Omit `-Publish` to save a local catalogue only. When you later install with `-Publish`, the worker promotes that same validated file, including its original review choices. Changing Claude settings applies to the next new catalogue. There is no automatic second review for an already completed week.
 
+### If installation stops at the configuration check
+
+After the installer has created the virtual environment, you can repeat just the local check. It shows where settings came from without printing either token, registering a task, making API calls or uploading data.
+
+```powershell
+$python = if (Test-Path .\venv\Scripts\python.exe) { '.\venv\Scripts\python.exe' } else { '.\.venv\Scripts\python.exe' }
+& $python -m auction_agent.scheduler --check-config --publish --claude
+```
+
+If a key is missing, verify that the file is named exactly `.env` in the same folder as `requirements.txt`. Check for a hidden `.txt` extension, blank values or a leading `#`. A nonempty Windows environment variable takes precedence over the same name in the file. Check the source reported by the command before editing. When the check passes, run the installer again. Only an actual run can verify the credentials with the services.
+
 ## 4. Allow operation when signed out
 
 By default the task works while you are signed in, including when the screen is locked. To let the laptop catch up after a reboot **before you sign in**, do this once after registration.
