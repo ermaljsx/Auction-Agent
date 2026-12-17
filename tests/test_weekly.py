@@ -77,6 +77,7 @@ def test_reject_incomplete_duplicate_offsite_or_wrong_sale_even_after_exit_zero(
         lambda s: s["top"][0].update(url="https://other.invalid/voiture-occasion/x"),
         lambda s: s["top"][0].update(score=None),
         lambda s: s["top"][0].update(url=s["top"][1]["url"]),
+        lambda s: s["top"][0].update(url=s["top"][1]["url"].replace("/voiture-occasion/", "/voiture-occasion/alt-")),
         lambda s: s["top"][0].update(lot=s["top"][1]["lot"]),
     ]:
         snap = json.loads(source)

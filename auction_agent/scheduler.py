@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 import sys
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
@@ -17,8 +17,8 @@ from .blobstore import SNAPSHOT_PATH, LocalStore, StoreError, VercelBlobStore
 from .config import (LLM_PROVIDERS, PROJECT_DIR, EnvFileReport, Settings, load_env_file,
                      parse_utc_iso, utc_iso, utc_now)
 from .http_client import BlockedError, FetchError, RateLimitedError, RobotsDisallowedError
-from .snapshot import encode
-from .weekly import validate
+from .snapshot import build_snapshot, encode
+from .weekly import CatalogueError, validate
 
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 RETRY_MINUTES = (15, 60, 240, 360)
@@ -95,6 +95,15 @@ class Incomplete(RuntimeError):
     """The catalogue is absent or not ready. Retry later without touching the live copy."""
 
 
+def _scope_listings(conn, sale_id, started):
+    # Lots can be withdrawn between an interrupted run and its retry. Scope reads in
+    # this connection to the newest listing pass, without deleting local history.
+    conn.execute("CREATE TEMP TABLE current_pass (sale_id INTEGER, started_at TEXT)")
+    conn.execute("INSERT INTO current_pass VALUES (?, ?)", (sale_id, utc_iso(started)))
+    conn.execute("""CREATE TEMP VIEW listings AS SELECT l.* FROM main.listings l, current_pass p
+                    WHERE l.sale_id <> p.sale_id OR l.last_seen_at >= p.started_at""")
+
+
 def _collect(settings, room, target, claude, clock) -> bytes:
     started = clock()
     today = started.astimezone(PARIS).date()
@@ -121,12 +130,7 @@ def _collect(settings, room, target, claude, clock) -> bytes:
         row = conn.execute("""SELECT external_id, starts_at, audience FROM sales WHERE id=?""",
                            (report.sale_id,)).fetchone()
         starts = parse_utc_iso(row["starts_at"])
-        # Lots can be withdrawn between an interrupted run and its retry. Scope reads in
-        # this connection to the newest listing pass, without deleting local history.
-        conn.execute("CREATE TEMP TABLE current_pass (sale_id INTEGER, started_at TEXT)")
-        conn.execute("INSERT INTO current_pass VALUES (?, ?)", (report.sale_id, utc_iso(started)))
-        conn.execute("""CREATE TEMP VIEW listings AS SELECT l.* FROM main.listings l, current_pass p
-                        WHERE l.sale_id <> p.sale_id OR l.last_seen_at >= p.started_at""")
+        _scope_listings(conn, report.sale_id, started)
         complete = conn.execute("""SELECT COUNT(*) FROM listings l JOIN vehicles v ON v.id=l.vehicle_id
             WHERE l.sale_id=? AND v.ingest_state='complete' AND v.ingest_attempts=0""",
             (report.sale_id,)).fetchone()[0]
@@ -150,10 +154,50 @@ def _for_room(settings: Settings, room: str) -> Settings:
                             identity_key_path=folder / "identity.key", quarantine_dir=folder / "quarantine")
 
 
-def _attempt(settings, room, due, target, stage, store, claude, clock):
+def _recover(settings, due, now):
+    """Rebuild the rejected export from one complete crawl. No requests or rescoring."""
+    uri = settings.db_path.resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN")
+        run = conn.execute("SELECT * FROM sync_runs WHERE house='alcopa' AND kind='crawl' ORDER BY id DESC LIMIT 1").fetchone()
+        if not run or run["status"] != "ok" or run["failed_count"] or not run["expected_lots"]:
+            raise Incomplete("no complete saved crawl")
+        scope = json.loads(run["scope_json"])
+        started = parse_utc_iso(run["started_at"])
+        finished = parse_utc_iso(run["finished_at"])
+        if (not started or not finished or not due <= started <= finished <= now or scope.get("limit")
+                or scope.get("max_pages") or not scope.get("download_docs")):
+            raise Incomplete("wrong crawl window or partial crawl")
+        sale = conn.execute("SELECT * FROM sales WHERE house='alcopa' AND audience='public' AND url=?",
+                            (scope["sale_url"],)).fetchone()
+        if not sale or sale["expected_lots"] != run["expected_lots"]:
+            raise Incomplete("saved sale mismatch")
+        _scope_listings(conn, sale["id"], started)
+        complete = conn.execute("""SELECT COUNT(*) FROM listings l JOIN vehicles v ON v.id=l.vehicle_id
+            JOIN assessments a ON a.vehicle_id=v.id WHERE l.sale_id=?
+            AND v.ingest_state='complete' AND v.ingest_attempts=0 AND a.scored_at BETWEEN ? AND ?""",
+            (sale["id"], run["finished_at"], utc_iso(now))).fetchone()[0]
+        if complete != run["expected_lots"] or complete != run["lots_seen"]:
+            raise Incomplete("missing or stale assessments")
+        counts = dict(expected_lots=complete, lots_seen=complete, failed=0, detailed=run["detailed_count"],
+                      documents=run["documents_count"], new=run["new_count"], relisted=run["relist_count"])
+        crawl = dict(status="ok", counts=counts, failed=0, reasons=[], started_at=run["started_at"],
+                     finished_at=run["finished_at"], recovered=True)
+        snap = build_snapshot(conn, settings, sale_id=sale["id"], crawl=crawl, now=finished,
+                              llm=dict(enabled=False, calls=0, notes=["Restored saved assessments without new AI calls."]))
+        return encode(snap)
+
+
+def _attempt(settings, room, due, target, stage, store, claude, clock, recover):
     path = stage / SNAPSHOT_PATH
     cached = path.is_file()
-    body = path.read_bytes() if cached else _collect(_for_room(settings, room), room, target, claude, clock)
+    if cached:
+        body = path.read_bytes()
+    elif recover:
+        body = _recover(_for_room(settings, room), due, clock())
+    else:
+        body = _collect(_for_room(settings, room), room, target, claude, clock)
     now = clock()
     if now.astimezone(PARIS).date() >= target:
         raise Incomplete("expired")
@@ -163,7 +207,8 @@ def _attempt(settings, room, due, target, stage, store, claude, clock):
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         if cached:
             path.replace(stage / "invalid-snapshot.json")
-        raise Incomplete("validation") from exc
+        detail = str(exc) if isinstance(exc, CatalogueError) else "Malformed catalogue"
+        raise Incomplete(f"validation - {detail}") from exc
     if not cached:
         LocalStore(stage).put(SNAPSHOT_PATH, body, "application/json")
     info = json.loads(body)
@@ -173,14 +218,15 @@ def _attempt(settings, room, due, target, stage, store, claude, clock):
         store.put(key, body, "application/json; charset=utf-8")
     return dict(status="published" if store else "staged", sale_id=sale_id, at=utc_iso(clock()),
                 lots=info["crawl"]["counts"]["lots_seen"], ai_calls=info["llm"]["calls"],
-                ai_error=info["llm"].get("error"))
+                ai_error=info["llm"].get("error"),
+                ambiguous_lots=info["counts"].get("ambiguous_lot_numbers", 0))
 
 
 def _write(folder, state):
     LocalStore(folder).put("status.json", encode(state), "application/json")
 
 
-def _check(settings, room, spec, *, publish, claude, status_only, clock):
+def _check(settings, room, spec, *, publish, claude, status_only, clock, recover=False):
     now = clock()
     due, target = window(now, *spec)
     stage = settings.data_dir / "scheduler" / room / target.isoformat()
@@ -194,12 +240,15 @@ def _check(settings, room, spec, *, publish, claude, status_only, clock):
         return 0
     if status == "published" or (status == "staged" and not publish) or now < due:
         return 0
-    if next_attempt and now < next_attempt:
+    if recover and not (status == "retry" and str(state.get("reason", "")).startswith("validation")):
+        print(label, "No rejected catalogue to recover. No changes.")
+        return 0
+    if not recover and next_attempt and now < next_attempt:
         return 0
     try:
         store = VercelBlobStore() if publish else None
         with _stay_awake():
-            result = _attempt(settings, room, due, target, stage, store, claude, clock)
+            result = _attempt(settings, room, due, target, stage, store, claude, clock, recover)
     except (BlockedError, RateLimitedError, RobotsDisallowedError):
         raise  # Pause the entire source, including future weeks.
     except (Incomplete, FetchError, db.RunLockedError, StoreError, OSError, ValueError, sqlite3.Error) as exc:
@@ -255,7 +304,7 @@ def _show_config_sources(report: EnvFileReport, *, publish: bool, claude: bool):
             raise ConfigurationError("LLM_LIMIT must be a positive whole number. Try LLM_LIMIT=20.") from exc
 
 
-def run(settings, *, publish=False, claude=False, status_only=False, check_config=False, clock=utc_now):
+def run(settings, *, publish=False, claude=False, status_only=False, check_config=False, recover=False, clock=utc_now):
     specs = schedules(settings.data_dir)
     root = settings.data_dir / "scheduler"
     paused = root / "access-paused"
@@ -291,6 +340,9 @@ def run(settings, *, publish=False, claude=False, status_only=False, check_confi
         return run(settings, status_only=True, clock=clock)
     with _exclusive(root) as owned:
         if not owned:
+            if recover:
+                print("Another scheduler check is running. Retry recovery when it finishes.")
+                return 2
             return 0
         if paused.exists():
             return 2
@@ -298,7 +350,7 @@ def run(settings, *, publish=False, claude=False, status_only=False, check_confi
         for room, spec in specs.items():
             try:
                 code = max(code, _check(settings, room, spec, publish=publish, claude=claude,
-                                        status_only=False, clock=clock))
+                                        status_only=False, clock=clock, recover=recover))
             except (BlockedError, RateLimitedError, RobotsDisallowedError):
                 paused.write_text(utc_iso(clock()), encoding="ascii")
                 print("Access restricted. Scheduled source requests paused pending review.")
@@ -313,7 +365,10 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--status", action="store_true", help="Show the local schedule and state only")
     mode.add_argument("--check-config", action="store_true", help="Check settings without making network calls")
+    mode.add_argument("--recover", action="store_true", help="Rebuild a validation retry from saved assessments only")
     args = parser.parse_args()
+    if args.recover and args.claude:
+        parser.error("--recover reuses existing scores and cannot request Claude reviews")
     os.umask(0o077)
     try:
         report = load_env_file()
@@ -321,7 +376,7 @@ def main():
             _show_config_sources(report, publish=args.publish, claude=args.claude)
         settings = Settings.from_env()
         return run(settings, publish=args.publish, claude=args.claude, status_only=args.status,
-                   check_config=args.check_config)
+                   check_config=args.check_config, recover=args.recover)
     except ConfigurationError as exc:
         print(str(exc), file=sys.stderr)
         return 2

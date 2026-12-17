@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from . import cli
 from .adapters._parsing import PARIS
-from .adapters.alcopa import is_alcopa_url
+from .adapters.alcopa import is_alcopa_url, product_id_from_url
 from .blobstore import SNAPSHOT_PATH, VercelBlobStore
 from .config import Settings, load_env_file, parse_utc_iso, utc_now
 from .snapshot import MAX_SNAPSHOT_BYTES, SCHEMA_VERSION
@@ -18,23 +18,30 @@ from .snapshot import MAX_SNAPSHOT_BYTES, SCHEMA_VERSION
 ROOM = "/salle-de-vente-encheres/beauvais"
 
 
+class CatalogueError(ValueError):
+    """Fixed validation messages safe to display without exposing source data or URLs."""
+
+
 def validate(data: bytes, next_sale: date, today: date, *, room: str = "beauvais",
              earliest: date | None = None, allow_ai: bool = False) -> str:
     """Fail closed even when the ordinary publish command reports exit code zero."""
     if len(data) > MAX_SNAPSHOT_BYTES:
-        raise ValueError("Oversized catalogue")
+        raise CatalogueError("Oversized catalogue")
     snap = json.loads(data)
     sale = snap.get("sale") or {}
     sale_id = str(sale.get("external_id") or "")
     generated = parse_utc_iso(snap.get("generated_at"))
     if (snap.get("schema") != SCHEMA_VERSION or snap.get("demo") or not generated
             or not (earliest or today) <= generated.astimezone(PARIS).date() <= today < next_sale
-            or sale.get("date") != next_sale.isoformat() or sale.get("state") != "upcoming"
-            or sale.get("house") != "alcopa" or sale.get("room") != room.replace("-", " ").title()
-            or sale.get("category") != "VP" or not sale_id.isdecimal()
-            or not is_alcopa_url(sale.get("url") or "")
+            or sale.get("date") != next_sale.isoformat() or sale.get("state") != "upcoming"):
+        raise CatalogueError("Invalid catalogue schema, timestamp or sale date")
+    if sale.get("house") != "alcopa" or sale.get("room") != room.replace("-", " ").title():
+        raise CatalogueError("Unexpected auction house or room")
+    if sale.get("category") != "VP":
+        raise CatalogueError("Unexpected sale category")
+    if (not sale_id.isdecimal() or not is_alcopa_url(sale.get("url") or "")
             or urlsplit(sale["url"]).path.rstrip("/") != f"/salle-de-vente-encheres/{room}/{sale_id}"):
-        raise ValueError("Unexpected sale, date or source")
+        raise CatalogueError("Invalid sale ID or URL")
     crawl = snap["crawl"]
     counts = crawl.get("counts") or {}
     expected = counts.get("expected_lots")
@@ -42,7 +49,7 @@ def validate(data: bytes, next_sale: date, today: date, *, room: str = "beauvais
     if (crawl.get("status") != "ok" or crawl.get("failed") != 0 or counts.get("failed") != 0
             or not snap["top"] or len(cars) != expected or counts.get("lots_seen") != expected
             or snap["counts"].get("compact_dropped") or (not allow_ai and snap["llm"].get("calls") != 0)):
-        raise ValueError("Incomplete catalogue or unexpected AI usage")
+        raise CatalogueError("Incomplete catalogue or unexpected AI usage")
     links = set()
     lots = set()
     for car in cars:
@@ -50,18 +57,22 @@ def validate(data: bytes, next_sale: date, today: date, *, room: str = "beauvais
         parts = urlsplit(url)
         score = car.get("score")
         if (not is_alcopa_url(url) or parts.username or parts.password or parts.port
-                or not parts.path.startswith("/voiture-occasion/")
-                or isinstance(score, bool) or not isinstance(score, (float, int)) or not 0 <= score <= 100):
-            raise ValueError("Invalid vehicle link or score")
-        links.add(parts.path)
+                or not parts.path.startswith("/voiture-occasion/")):
+            raise CatalogueError("Invalid vehicle link")
+        if isinstance(score, bool) or not isinstance(score, (float, int)) or not 0 <= score <= 100:
+            raise CatalogueError("Invalid vehicle score")
+        product = product_id_from_url(url)
+        if not product:
+            raise CatalogueError("Missing vehicle identifier")
+        links.add(product[1])
         # On Tuesday some vehicles still have no assigned lot number.
         if car.get("lot") is not None:
             number = str(car["lot"])
             if number in lots:
-                raise ValueError("Duplicate assigned lot number")
+                raise CatalogueError("Duplicate assigned lot number")
             lots.add(number)
     if len(links) != expected:
-        raise ValueError("Duplicate listing links")
+        raise CatalogueError("Duplicate listing links")
     return sale_id
 
 

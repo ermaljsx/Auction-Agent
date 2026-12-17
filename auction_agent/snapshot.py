@@ -39,6 +39,7 @@ import json
 import math
 import re
 import sqlite3
+from collections import Counter
 from datetime import datetime
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlsplit
@@ -452,8 +453,17 @@ def build_snapshot(
     if sale is not None:
         ctx = build_report_context(conn, settings, sale_id=sale_id, now=now_dt)
         sale_cards = ctx["cards"]
+        # A provisional number may be shared by distinct listings. Never choose a
+        # winner or invent a number. The site already handles unassigned lots.
+        numbers = Counter(str(c["lot"]) for c in sale_cards if c.get("lot") is not None)
+        for card in sale_cards:
+            if card.get("lot") is not None and numbers[str(card["lot"])] > 1:
+                card["lot"] = None
         by_id = {c["id"]: c for c in sale_cards}
         counts, partial = ctx["counts"], ctx["partial"]
+        ambiguous = sum(n for n in numbers.values() if n > 1)
+        if ambiguous:
+            counts = dict(counts, ambiguous_lot_numbers=ambiguous)
         # The same selection the AI review planned for (scoring.service.site_picks): while
         # nothing is complete yet, the provisional top picks are shown.
         picks = ctx["picks"]

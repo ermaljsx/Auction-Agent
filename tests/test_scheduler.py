@@ -271,3 +271,61 @@ def test_preflight_recognises_local_config_without_accessing_services(tmp_path, 
         "BLOB_READ_WRITE_TOKEN=vercel_blob_rw_private-value\n")
     assert code == 0 and "Local configuration OK" in output and "20 vehicles" in output
     assert "ANTHROPIC_API_KEY - settings file" in output
+
+
+def _repeat_lot(monkeypatch):
+    original = cli.run_crawl
+
+    def crawl(settings, *args, **kwargs):
+        from auction_agent import db
+        report = original(settings, *args, **kwargs)
+        with db.open_db(settings.db_path) as conn:
+            conn.execute("UPDATE listings SET lot_number=12 WHERE lot_number IS NOT NULL")
+        return report
+
+    monkeypatch.setattr(cli, "run_crawl", crawl)
+
+
+def test_duplicate_lot_does_not_remove_distinct_cars(pilot, monkeypatch):
+    settings, http, store = pilot
+    _repeat_lot(monkeypatch)
+    assert tick(settings, publish=True) == 0
+    data = json.loads((store.folder / SNAPSHOT_PATH).read_bytes())
+    cars = data["top"] + data["cards"] + data["compact"]
+    assert len({c["url"] for c in cars}) == 3
+    assert all(c["lot"] is None for c in cars)
+    assert state(settings)["ambiguous_lots"] == 2
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_recover_legacy_duplicate_rejection_without_recrawl_or_ai(pilot, monkeypatch, stale):
+    from auction_agent import db
+    settings, http, store = pilot
+    _repeat_lot(monkeypatch)
+
+    def rejected(*args, **kwargs):
+        raise scheduler.CatalogueError("Duplicate assigned lot number")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scheduler, "validate", rejected)
+        assert tick(settings, publish=True) == 2
+    assert state(settings)["reason"] == "validation - Duplicate assigned lot number"
+    folder = stage(settings)
+    scheduler._write(folder, dict(state(settings), reason="validation"))
+    with db.open_db(settings.db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM listings WHERE lot_number=12").fetchone()[0] == 2
+        if stale:
+            conn.execute("DELETE FROM assessments")
+    monkeypatch.setattr(cli, "score_snapshot", lambda *a, **k: pytest.fail("rescoring"))
+    calls = http.calls.copy()
+    result = tick(settings, TUESDAY + timedelta(minutes=5), publish=True, recover=True)
+    assert http.calls == calls
+    if stale:
+        assert result == 2 and not store.folder.exists()
+    else:
+        assert result == 0 and state(settings)["status"] == "published"
+        data = json.loads((store.folder / SNAPSHOT_PATH).read_bytes())
+        assert data["crawl"]["recovered"] and data["llm"]["calls"] == 0
+        assert data["counts"]["ambiguous_lot_numbers"] == 2
+        assert tick(settings, TUESDAY + timedelta(hours=4), publish=True, claude=True) == 0
+        assert http.calls == calls

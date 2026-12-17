@@ -121,3 +121,16 @@ To pause future starts, run the first command. To resume, run the second. Disabl
 Disable-ScheduledTask -TaskName 'Auction Agent weekly crawl'
 Enable-ScheduledTask -TaskName 'Auction Agent weekly crawl'
 ```
+
+## Recover a catalogue rejected for a duplicate lot number
+
+Two listings can share a provisional lot number. The export now leaves that number blank on every affected car, preserves the original numbers in SQLite and still requires distinct Alcopa vehicle IDs. The returned `ambiguous_lots` count refers to cars whose number was suppressed.
+
+If the current sale already has a validation retry, run this once from the updated project folder to publish the saved assessments without scraping again or calling Claude.
+
+```powershell
+.\.venv\Scripts\python.exe -m auction_agent.scheduler --recover --publish
+.\.venv\Scripts\python.exe -m auction_agent.scheduler --status
+```
+
+This checks the latest complete crawl, assessment timestamps, vehicle counts and sale window. It refuses to publish incomplete data. It preserves saved verdicts and cannot generate missing ones. The scheduled task keeps its existing Claude settings for future sales. A successful recovery reports `published`. The next scheduled check skips the sale.
