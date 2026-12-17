@@ -329,3 +329,76 @@ def test_recover_legacy_duplicate_rejection_without_recrawl_or_ai(pilot, monkeyp
         assert data["counts"]["ambiguous_lot_numbers"] == 2
         assert tick(settings, TUESDAY + timedelta(hours=4), publish=True, claude=True) == 0
         assert http.calls == calls
+
+
+def test_recover_after_later_attempt_changed_reason(pilot, monkeypatch):
+    settings, http, store = pilot
+    with monkeypatch.context() as patch:
+        def reject(*args, **kwargs):
+            raise scheduler.CatalogueError("Duplicate assigned lot number")
+        patch.setattr(scheduler, "validate", reject)
+        assert tick(settings, publish=True) == 2
+    scheduler._write(stage(settings), dict(state(settings), reason="catalogue", attempts=4))
+    calls = http.calls.copy()
+    assert tick(settings, TUESDAY + timedelta(minutes=5), publish=True, recover=True) == 0
+    assert state(settings)["status"] == "published" and http.calls == calls
+
+
+def test_recover_does_not_change_schedule_when_database_missing(pilot, capsys):
+    settings, http, store = pilot
+    assert tick(settings, publish=True, recover=True) == 2
+    assert "No saved catalogue or database" in capsys.readouterr().out
+    assert not settings.db_path.exists() and not stage(settings).exists()
+    assert not http.calls and not store.folder.exists()
+
+
+def test_partial_recovery_is_explicit_and_followed_by_full_refresh(pilot, monkeypatch):
+    from auction_agent import db
+    settings, http, store = pilot
+    key = next(x for x in http.routes if x.endswith("&page=1"))
+    original = http.routes[key]
+    http.routes[key] = original.replace("<b>3</b>", "<b>4</b>")
+    assert tick(settings, publish=True) == 2
+    assert state(settings)["reason"] == "catalogue"
+    calls = http.calls.copy()
+    assert tick(settings, publish=True, recover=True) == 2
+    assert not store.folder.exists()
+    assert tick(settings, publish=True, recover=True, allow_one_missing=True) == 0
+    assert state(settings)["status"] == "published_partial"
+    snap = json.loads((store.folder / SNAPSHOT_PATH).read_bytes())
+    assert snap["crawl"]["status"] == "incomplete"
+    assert snap["crawl"]["counts"]["expected_lots"] == 4
+    assert snap["crawl"]["counts"]["lots_seen"] == 3
+    assert snap["llm"]["calls"] == 0 and not (stage(settings) / SNAPSHOT_PATH).exists()
+    with db.open_db(settings.db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM assessments").fetchone()[0] == 0
+    assert tick(settings, TUESDAY + timedelta(minutes=119), publish=True) == 0
+    assert http.calls == calls
+    http.routes[key] = original
+    assert tick(settings, TUESDAY + timedelta(hours=2), publish=True) == 0
+    assert http.calls[ROOM] == 2 and state(settings)["status"] == "published"
+    assert json.loads((store.folder / SNAPSHOT_PATH).read_bytes())["crawl"]["status"] == "ok"
+
+
+def test_recovery_refuses_larger_gap(pilot):
+    settings, http, store = pilot
+    key = next(x for x in http.routes if x.endswith("&page=1"))
+    original = http.routes[key]
+    http.routes[key] = original.replace("<b>3</b>", "<b>5</b>")
+    assert tick(settings, publish=True) == 2
+    assert tick(settings, publish=True, recover=True, allow_one_missing=True) == 2
+    assert not store.folder.exists()
+    with pytest.raises(scheduler.ConfigurationError):
+        tick(settings, publish=True, allow_one_missing=True)
+
+
+def test_partial_recovery_refuses_failed_detail(pilot):
+    settings, http, store = pilot
+    key = next(x for x in http.routes if x.endswith("&page=1"))
+    original = http.routes[key]
+    http.routes[key] = original.replace("<b>3</b>", "<b>4</b>")
+    http.routes[next(k for k in http.routes if k.startswith("/voiture-occasion"))] = FetchError("offline")
+    later = TUESDAY + timedelta(hours=5)
+    assert tick(settings, later, publish=True) == 2
+    assert tick(settings, later, publish=True, recover=True, allow_one_missing=True) == 2
+    assert not store.folder.exists()

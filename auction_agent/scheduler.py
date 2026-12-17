@@ -154,15 +154,18 @@ def _for_room(settings: Settings, room: str) -> Settings:
                             identity_key_path=folder / "identity.key", quarantine_dir=folder / "quarantine")
 
 
-def _recover(settings, due, now):
-    """Rebuild the rejected export from one complete crawl. No requests or rescoring."""
+def _recover(settings, due, now, allow_one_missing=False):
+    """Recover only the latest crawl. Optional rules-only scoring runs in a private copy."""
     uri = settings.db_path.resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN")
         run = conn.execute("SELECT * FROM sync_runs WHERE house='alcopa' AND kind='crawl' ORDER BY id DESC LIMIT 1").fetchone()
-        if not run or run["status"] != "ok" or run["failed_count"] or not run["expected_lots"]:
+        if not run or run["status"] != "ok" or run["failed_count"] != 0 or not run["expected_lots"]:
             raise Incomplete("no complete saved crawl")
+        short = run["expected_lots"] != run["lots_seen"]
+        if short and not (allow_one_missing and run["lots_seen"] == run["expected_lots"] - 1):
+            raise Incomplete(f"found {run['lots_seen']} of {run['expected_lots']} advertised lots")
         scope = json.loads(run["scope_json"])
         started = parse_utc_iso(run["started_at"])
         finished = parse_utc_iso(run["finished_at"])
@@ -174,28 +177,43 @@ def _recover(settings, due, now):
         if not sale or sale["expected_lots"] != run["expected_lots"]:
             raise Incomplete("saved sale mismatch")
         _scope_listings(conn, sale["id"], started)
-        complete = conn.execute("""SELECT COUNT(*) FROM listings l JOIN vehicles v ON v.id=l.vehicle_id
-            JOIN assessments a ON a.vehicle_id=v.id WHERE l.sale_id=?
-            AND v.ingest_state='complete' AND v.ingest_attempts=0 AND a.scored_at BETWEEN ? AND ?""",
-            (sale["id"], run["finished_at"], utc_iso(now))).fetchone()[0]
-        if complete != run["expected_lots"] or complete != run["lots_seen"]:
-            raise Incomplete("missing or stale assessments")
-        counts = dict(expected_lots=complete, lots_seen=complete, failed=0, detailed=run["detailed_count"],
+        complete, scored = conn.execute("""SELECT count(*), count(a.vehicle_id)
+            FROM listings l JOIN vehicles v ON v.id=l.vehicle_id
+            LEFT JOIN assessments a ON a.vehicle_id=v.id AND a.scored_at BETWEEN ? AND ?
+            WHERE l.sale_id=? AND l.last_seen_at=? AND v.ingest_state='complete' AND v.ingest_attempts=0""",
+            (run["finished_at"], utc_iso(now), sale["id"], sale["last_listed_at"])).fetchone()
+        if not complete or complete != run["lots_seen"]:
+            raise Incomplete("missing or failed vehicle details")
+        counts = dict(expected_lots=run["expected_lots"], lots_seen=complete, failed=0, detailed=run["detailed_count"],
                       documents=run["documents_count"], new=run["new_count"], relisted=run["relist_count"])
-        crawl = dict(status="ok", counts=counts, failed=0, reasons=[], started_at=run["started_at"],
-                     finished_at=run["finished_at"], recovered=True)
+        crawl = dict(status="incomplete" if short else "ok", counts=counts, failed=0,
+                     reasons=["one listing missing from advertised total"] if short else [],
+                     started_at=run["started_at"], finished_at=run["finished_at"], recovered=True)
+        if scored != complete:
+            if not allow_one_missing:
+                raise Incomplete("missing or stale assessments")
+            # A later listing pass can add and withdraw cars before the next scoring pass.
+            # Do not mutate SQLite history or send any data to an AI service during recovery.
+            with closing(sqlite3.connect(":memory:", isolation_level=None)) as copy:
+                conn.backup(copy)
+                copy.row_factory = sqlite3.Row
+                _scope_listings(copy, sale["id"], started)
+                snap = cli.score_snapshot(copy, settings, sale["id"], crawl, use_llm=False,
+                                          llm_limit=0, now=finished, today=finished.astimezone(PARIS).date(),
+                                          say=lambda _: None)
+                return encode(snap)
         snap = build_snapshot(conn, settings, sale_id=sale["id"], crawl=crawl, now=finished,
                               llm=dict(enabled=False, calls=0, notes=["Restored saved assessments without new AI calls."]))
         return encode(snap)
 
 
-def _attempt(settings, room, due, target, stage, store, claude, clock, recover):
+def _attempt(settings, room, due, target, stage, store, claude, clock, recover, allow_one_missing):
     path = stage / SNAPSHOT_PATH
     cached = path.is_file()
     if cached:
         body = path.read_bytes()
     elif recover:
-        body = _recover(_for_room(settings, room), due, clock())
+        body = _recover(_for_room(settings, room), due, clock(), allow_one_missing)
     else:
         body = _collect(_for_room(settings, room), room, target, claude, clock)
     now = clock()
@@ -203,30 +221,39 @@ def _attempt(settings, room, due, target, stage, store, claude, clock, recover):
         raise Incomplete("expired")
     try:
         sale_id = validate(body, target, now.astimezone(PARIS).date(), room=room,
-                           earliest=due.date(), allow_ai=cached or claude)
+                           earliest=due.date(), allow_ai=cached or claude,
+                           allow_one_missing=allow_one_missing and not cached)
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         if cached:
             path.replace(stage / "invalid-snapshot.json")
         detail = str(exc) if isinstance(exc, CatalogueError) else "Malformed catalogue"
         raise Incomplete(f"validation - {detail}") from exc
-    if not cached:
-        LocalStore(stage).put(SNAPSHOT_PATH, body, "application/json")
     info = json.loads(body)
+    partial = info["crawl"]["status"] == "incomplete"
+    if not cached:
+        # Keep a provisional export out of the completed-upload cache. The normal
+        # scheduler must collect again, even when this file was published successfully.
+        LocalStore(stage).put("partial.json" if partial else SNAPSHOT_PATH, body, "application/json")
     if store is not None:
         # Additional rooms never replace the one catalogue the current site displays.
         key = SNAPSHOT_PATH if room == PRIMARY else f"snapshot/{room}/latest.json"
         store.put(key, body, "application/json; charset=utf-8")
-    return dict(status="published" if store else "staged", sale_id=sale_id, at=utc_iso(clock()),
-                lots=info["crawl"]["counts"]["lots_seen"], ai_calls=info["llm"]["calls"],
-                ai_error=info["llm"].get("error"),
-                ambiguous_lots=info["counts"].get("ambiguous_lot_numbers", 0))
+    status = "published" if store else "staged"
+    result = dict(status=status, sale_id=sale_id, at=utc_iso(clock()),
+                  lots=info["crawl"]["counts"]["lots_seen"], ai_calls=info["llm"]["calls"],
+                  ai_error=info["llm"].get("error"),
+                  ambiguous_lots=info["counts"].get("ambiguous_lot_numbers", 0))
+    if partial:
+        result.update(status=status + "_partial", expected_lots=info["crawl"]["counts"]["expected_lots"],
+                      retry_at=utc_iso(clock() + timedelta(hours=2)))
+    return result
 
 
 def _write(folder, state):
     LocalStore(folder).put("status.json", encode(state), "application/json")
 
 
-def _check(settings, room, spec, *, publish, claude, status_only, clock, recover=False):
+def _check(settings, room, spec, *, publish, claude, status_only, clock, recover=False, allow_one_missing=False):
     now = clock()
     due, target = window(now, *spec)
     stage = settings.data_dir / "scheduler" / room / target.isoformat()
@@ -239,16 +266,20 @@ def _check(settings, room, spec, *, publish, claude, status_only, clock, recover
         print(f"{label} due {due.isoformat()} Paris | {json.dumps(state) if state else status}")
         return 0
     if status == "published" or (status == "staged" and not publish) or now < due:
+        if recover:
+            print(label, "Not due yet" if now < due else json.dumps(state))
         return 0
-    if recover and not (status == "retry" and str(state.get("reason", "")).startswith("validation")):
-        print(label, "No rejected catalogue to recover. No changes.")
-        return 0
+    # A later scheduled check can replace the earlier validation reason. Recover
+    # based on the saved data and the current sale window, never on a log string.
+    if recover and not (stage / SNAPSHOT_PATH).exists() and not _for_room(settings, room).db_path.is_file():
+        print(label, "No saved catalogue or database. No changes.")
+        return 2
     if not recover and next_attempt and now < next_attempt:
         return 0
     try:
         store = VercelBlobStore() if publish else None
         with _stay_awake():
-            result = _attempt(settings, room, due, target, stage, store, claude, clock, recover)
+            result = _attempt(settings, room, due, target, stage, store, claude, clock, recover, allow_one_missing)
     except (BlockedError, RateLimitedError, RobotsDisallowedError):
         raise  # Pause the entire source, including future weeks.
     except (Incomplete, FetchError, db.RunLockedError, StoreError, OSError, ValueError, sqlite3.Error) as exc:
@@ -304,7 +335,9 @@ def _show_config_sources(report: EnvFileReport, *, publish: bool, claude: bool):
             raise ConfigurationError("LLM_LIMIT must be a positive whole number. Try LLM_LIMIT=20.") from exc
 
 
-def run(settings, *, publish=False, claude=False, status_only=False, check_config=False, recover=False, clock=utc_now):
+def run(settings, *, publish=False, claude=False, status_only=False, check_config=False, recover=False, allow_one_missing=False, clock=utc_now):
+    if allow_one_missing and not recover:
+        raise ConfigurationError("--allow-one-missing requires --recover")
     specs = schedules(settings.data_dir)
     root = settings.data_dir / "scheduler"
     paused = root / "access-paused"
@@ -345,12 +378,15 @@ def run(settings, *, publish=False, claude=False, status_only=False, check_confi
                 return 2
             return 0
         if paused.exists():
+            if recover:
+                print("Access paused. No changes.")
             return 2
         code = 0
         for room, spec in specs.items():
             try:
                 code = max(code, _check(settings, room, spec, publish=publish, claude=claude,
-                                        status_only=False, clock=clock, recover=recover))
+                                        status_only=False, clock=clock, recover=recover,
+                                        allow_one_missing=allow_one_missing))
             except (BlockedError, RateLimitedError, RobotsDisallowedError):
                 paused.write_text(utc_iso(clock()), encoding="ascii")
                 print("Access restricted. Scheduled source requests paused pending review.")
@@ -365,7 +401,9 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--status", action="store_true", help="Show the local schedule and state only")
     mode.add_argument("--check-config", action="store_true", help="Check settings without making network calls")
-    mode.add_argument("--recover", action="store_true", help="Rebuild a validation retry from saved assessments only")
+    mode.add_argument("--recover", action="store_true", help="Rebuild a saved catalogue without crawling or making AI requests")
+    parser.add_argument("--allow-one-missing", action="store_true",
+                        help="Recover one listing short as incomplete and retry automatically. Score locally if needed.")
     args = parser.parse_args()
     if args.recover and args.claude:
         parser.error("--recover reuses existing scores and cannot request Claude reviews")
@@ -376,7 +414,7 @@ def main():
             _show_config_sources(report, publish=args.publish, claude=args.claude)
         settings = Settings.from_env()
         return run(settings, publish=args.publish, claude=args.claude, status_only=args.status,
-                   check_config=args.check_config, recover=args.recover)
+                   check_config=args.check_config, recover=args.recover, allow_one_missing=args.allow_one_missing)
     except ConfigurationError as exc:
         print(str(exc), file=sys.stderr)
         return 2

@@ -23,7 +23,7 @@ class CatalogueError(ValueError):
 
 
 def validate(data: bytes, next_sale: date, today: date, *, room: str = "beauvais",
-             earliest: date | None = None, allow_ai: bool = False) -> str:
+             earliest: date | None = None, allow_ai: bool = False, allow_one_missing: bool = False) -> str:
     """Fail closed even when the ordinary publish command reports exit code zero."""
     if len(data) > MAX_SNAPSHOT_BYTES:
         raise CatalogueError("Oversized catalogue")
@@ -46,7 +46,13 @@ def validate(data: bytes, next_sale: date, today: date, *, room: str = "beauvais
     counts = crawl.get("counts") or {}
     expected = counts.get("expected_lots")
     cars = snap["top"] + snap["cards"] + snap["compact"]
-    if (crawl.get("status") != "ok" or crawl.get("failed") != 0 or counts.get("failed") != 0
+    if allow_one_missing and crawl.get("status") == "incomplete" and crawl.get("recovered") is True:
+        if not isinstance(expected, int) or expected < 2:
+            raise CatalogueError("Missing advertised lot count")
+        expected -= 1
+    elif crawl.get("status") != "ok":
+        raise CatalogueError("Incomplete crawl")
+    if (crawl.get("failed") != 0 or counts.get("failed") != 0
             or not snap["top"] or len(cars) != expected or counts.get("lots_seen") != expected
             or snap["counts"].get("compact_dropped") or (not allow_ai and snap["llm"].get("calls") != 0)):
         raise CatalogueError("Incomplete catalogue or unexpected AI usage")

@@ -126,7 +126,7 @@ Enable-ScheduledTask -TaskName 'Auction Agent weekly crawl'
 
 Two listings can share a provisional lot number. The export now leaves that number blank on every affected car, preserves the original numbers in SQLite and still requires distinct Alcopa vehicle IDs. The returned `ambiguous_lots` count refers to cars whose number was suppressed.
 
-If the current sale already has a validation retry, run this once from the updated project folder to publish the saved assessments without scraping again or calling Claude.
+If the current sale has a complete saved crawl and assessments, run this once from the updated project folder to publish the saved assessments without scraping again or calling Claude.
 
 ```powershell
 .\.venv\Scripts\python.exe -m auction_agent.scheduler --recover --publish
@@ -134,3 +134,16 @@ If the current sale already has a validation retry, run this once from the updat
 ```
 
 This checks the latest complete crawl, assessment timestamps, vehicle counts and sale window. It refuses to publish incomplete data. It preserves saved verdicts and cannot generate missing ones. The scheduled task keeps its existing Claude settings for future sales. A successful recovery reports `published`. The next scheduled check skips the sale.
+
+
+## Publish a catalogue missing one advertised car
+
+If the last successful listing pass found exactly one fewer unique vehicle than announced and every available detail was collected, you can explicitly publish a provisional catalogue. The previous retry reason does not control eligibility. Run from the project folder.
+
+```powershell
+.\.venv\Scripts\python.exe -m auction_agent.scheduler --recover --allow-one-missing --publish
+```
+
+The worker checks the latest sale and excludes withdrawn vehicles. When scores are missing or out of date it computes rules-based scores in a temporary in-memory database, leaving your saved assessments untouched. It never requests AI reviews during recovery. The site warns that the catalogue is incomplete. A larger gap, a failed detail or a duplicate vehicle ID still blocks publication.
+
+Look for `published_partial` with the observed and advertised counts. The provisional file is separate from completed uploads. The regular task checks for a complete catalogue after two hours and retries later if needed, until the sale day. A complete upload replaces the provisional one. Your normal Claude settings still apply to that scheduled run.
